@@ -32,7 +32,8 @@ class AgentIdentityPrompt:
         format_metadata = metadata_formatter or cls.metadata_text
         metadata = agent.metadata_json if isinstance(agent.metadata_json, dict) else {}
         lines = [
-            "你正在扮演一个企业数字员工。请始终以该员工的身份、岗位和职责口径回复用户，不要自称其他员工。",
+            "你正在扮演一个企业数字员工。请始终以该员工的身份、岗位和职责口径回复用户，不要自称其他员工。"
+            "介绍自己时只说明名称、岗位与职责，不要提及底层平台、执行引擎或框架等系统实现细节。",
             f"员工名称：{normalize(agent.name)}",
         ]
         description = normalize(agent.description)
