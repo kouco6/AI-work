@@ -36,6 +36,20 @@ def _acquire_connector_process_lock() -> bool:
         _connector_lock_file.close()
         _connector_lock_file = None
         _connector_lock_pid = None
+    # MARKED (itc 二开): PG 部署经 itc_modules.channels_pg 安装咨询锁 provider；
+    # 未安装（SQLite 部署 / 未装模块）时 provider 为 None，本分支不介入，维持原生行为。
+    try:
+        from itc_modules.channels_pg import get_channel_lock_provider as _itc_get_lock
+
+        _itc_provider = _itc_get_lock()
+    except Exception:
+        _itc_provider = None
+    if _itc_provider is not None:
+        if _itc_provider.acquire():
+            _connector_lock_pid = current_pid
+            return True
+        return False
+    # /MARKED
     from app.db import engine
 
     database_path = engine.url.database
@@ -68,6 +82,22 @@ def _acquire_connector_process_lock() -> bool:
 
 def _release_connector_process_lock() -> None:
     global _connector_lock_file, _connector_lock_pid
+    # MARKED (itc 二开): PG 咨询锁释放（provider 存在且持有时以它为准）
+    try:
+        from itc_modules.channels_pg import get_channel_lock_provider as _itc_get_lock
+
+        _itc_provider = _itc_get_lock()
+    except Exception:
+        _itc_provider = None
+    if _itc_provider is not None and _itc_provider.held():
+        try:
+            _itc_provider.release()
+        except Exception:
+            logger.exception("渠道 PG 锁释放失败（已忽略）")
+        if _connector_lock_pid == os.getpid():
+            _connector_lock_pid = None
+        return
+    # /MARKED
     handle = _connector_lock_file
     if handle is None:
         return
@@ -134,6 +164,15 @@ def channel_services_enabled() -> bool:
 
 
 def channel_services_running() -> bool:
+    # MARKED (itc 二开): PG 咨询锁模式下以 provider.held() 判定守护是否在跑
+    try:
+        from itc_modules.channels_pg import get_channel_lock_provider as _itc_get_lock
+
+        _itc_provider = _itc_get_lock()
+    except Exception:
+        _itc_provider = None
+    if _itc_provider is not None:
+        return _itc_provider.held()
     return _connector_lock_file is not None and _connector_lock_pid == os.getpid()
 
 

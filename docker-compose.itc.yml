@@ -36,13 +36,15 @@ services:
       DEMO_MODEL_NAME: "${MODEL_NAME}"
       DEMO_MODEL_API_KEY: "${MODEL_API_KEY}"
       # itc 平台服务层模块（ModuleRegistry）
-      STAFFDECK_HARNESS_MODULES: "itc_modules.usage_meter:register,itc_modules.audit_observer:register,itc_modules.memory_shared:register"
+      STAFFDECK_HARNESS_MODULES: "itc_modules.usage_meter:register,itc_modules.audit_observer:register,itc_modules.memory_shared:register,itc_modules.channels_pg:register"
       STAFFDECK_HARNESS_DISABLED_MODULES: "memory.default"
       # 经 nginx 8080 对外访问
       CORS_ORIGINS: "http://172.16.204.64:8080,http://127.0.0.1:5173"
-      # 渠道 connector 只支持 SQLite 文件锁，PG 下会崩 → 置非渠道角色（仅 API）。
-      # 企微/钉钉等 IM 渠道（FR-241）在 PG 部署下暂不启用（upstream 限制）。
-      STAFFDECK_ROLE: "api"
+      # 渠道 connector 在 PG 下改由 itc_modules.channels_pg 提供「咨询锁 + 文件锁域」，
+      # 故角色置 all 以启用渠道守护（飞书/企微/钉钉，FR-241）。详见 ITC-README。
+      STAFFDECK_ROLE: "all"
+      # 渠道文件锁域根（飞书 binding 锁落 <root>/connector-locks/），落在持久卷上。
+      CONNECTOR_LOCK_DIR: "/data"
     volumes:
       - staffdeck-data:/data
     restart: unless-stopped

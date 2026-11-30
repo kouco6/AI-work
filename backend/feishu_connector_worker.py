@@ -43,8 +43,11 @@ def binding_lock_path(binding_id: str, database_path: Path) -> Path:
     database = database_path.expanduser().resolve()
     database_fingerprint = hashlib.sha256(str(database).encode("utf-8")).hexdigest()[:16]
     binding_fingerprint = hashlib.sha256(binding_id.encode("utf-8")).hexdigest()[:16]
+    # MARKED (itc 二开): 锁域根可经 CONNECTOR_LOCK_DIR 显式指定（多副本一致）；
+    # 未设时回落 database.parent，保持原生行为不变。
+    base = Path(os.environ.get("CONNECTOR_LOCK_DIR") or database.parent).expanduser().resolve()
     return (
-        database.parent
+        base
         / "connector-locks"
         / f"feishu-{database_fingerprint}-{binding_fingerprint}.lock"
     )

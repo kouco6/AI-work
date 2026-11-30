@@ -32,8 +32,24 @@ class FeishuProcessManager:
         self._engine = db_engine or engine
         database = self._engine.url.database
         if self._engine.url.get_backend_name() != "sqlite" or not database or database == ":memory:":
-            raise RuntimeError("飞书长连接首版仅支持文件 SQLite")
-        self._database_path = Path(database).expanduser().resolve()
+            # MARKED (itc 二开): 非 SQLite 时，若已安装 PG 锁 provider（itc_modules.channels_pg），
+            # 则不再硬失败——把锁域根重定向到持久卷，子进程 binding 锁落到 <root>/connector-locks/。
+            # 未安装 provider 则维持原生「仅支持文件 SQLite」行为。
+            try:
+                from itc_modules.channels_pg import (
+                    get_channel_lock_provider as _itc_get_lock,
+                    lock_root as _itc_lock_root,
+                )
+
+                _itc_provider = _itc_get_lock()
+            except Exception:
+                _itc_provider = None
+            if _itc_provider is None:
+                raise RuntimeError("飞书长连接首版仅支持文件 SQLite")
+            self._database_path = _itc_lock_root() / "feishu-runtime.db"
+            # /MARKED
+        else:
+            self._database_path = Path(database).expanduser().resolve()
         self._supervisor_factory = supervisor_factory
         self._supervisor: FeishuProcessSupervisor | None = None
         self._reconcile_seconds = reconcile_seconds
