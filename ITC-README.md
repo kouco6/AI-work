@@ -23,13 +23,16 @@ backend/src/
     usage_meter.py      #   用量计量 observer（FR-151/152）
     audit_observer.py   #   审计留存 observer（FR-224）
     memory_shared.py    #   共享记忆 L1/L2 provider（FR-201/202）
+    channels_pg.py      #   渠道 PG 单实例锁开关（FR-241）——纯副作用，仅 PG 时安装 provider
   itc_platform/         # 业务库（表模型 / 存储）
     db.py               #   复用 app.db.engine，只建 itc_ 表
     models.py           #   itc_* 新表（SQLModel，由 Alembic 管）
+    channels/lock.py    #   PgAdvisoryChannelLock（会话级 pg_try_advisory_lock）
     usage/ cost/ kpi/ audit/ memory/ tasks/ datasource/
   tests_itc/            # itc 独立自测（轻量 venv 即可跑，不依赖 StaffDeck 全环境）
     smoke_usage.py      #   建表 + 落库 + 字段原样
     smoke_observer.py   #   observer 注册进 registry + 事件落库
+    smoke_channels_pg.py #  锁域解析 + provider 往返 + SQLite 零回归
 backend/env.itc.template # 装配模板（复制为 .env）
 ```
 
@@ -64,6 +67,7 @@ python -m venv .venv-itc
 ./.venv-itc/Scripts/python.exe tests_itc/smoke_audit.py       # 审计落库 + 脱敏 + 180 天留存
 ./.venv-itc/Scripts/python.exe tests_itc/smoke_cost.py        # 成本/KPI：明细计费 + 多维聚合
 ./.venv-itc/Scripts/python.exe tests_itc/smoke_discovery.py   # 真实装配路径（discover_and_install）
+./.venv-itc/Scripts/python.exe tests_itc/smoke_channels_pg.py  # 渠道 PG 锁：锁域 + provider + SQLite 零回归
 ```
 
 **实测结论（2026-11-23，真机非推断）**：
@@ -94,7 +98,7 @@ python -m venv .venv-itc
 
 > 即：**itc 平台服务层模块已真正挂进运行中的 StaffDeck**，不只是脚本驱动。
 
-## 唯一需改的上游源码（共 6 处插入点，均留标记注释）
+## 唯一需改的上游源码（共 7 处插入点，均留标记注释）
 
 | # | 文件 | 改动 | 对应 FR |
 |---|------|------|---------|
@@ -103,17 +107,21 @@ python -m venv .venv-itc
 | 4 | `backend/app/db/database.py:22-24` | PG 连接池参数（补 `pool_size` 等） | D-11 |
 | 5 | `backend/app/main.py:80` | PG 分支换 advisory lock | D-11 |
 | 6 | `frontend-enterprise/src/{App.tsx,styles.css,index.html}` | 路由配置化 + 品牌变量 + 标题 | AD-07 |
+| 7 | `backend/app/channels/{__init__.py,feishu_manager.py}` · `backend/feishu_connector_worker.py` | 渠道单实例锁接入 PG provider（锁域重定向 + 咨询锁） | FR-241 |
 
-**已实际落地的源码改动（截至 2026-11-24）**：
+**已实际落地的源码改动（截至 2026-11-30）**：
 
 | 文件 | 改动 | 行数 |
 |------|------|------|
 | `backend/app/main.py` | `include_router(itc_platform.api.router)` — 挂 itc 成本/KPI/数据源/记忆/任务 API | **+2 行** |
 | `backend/src/staffdeck_harness/bridge/engine_host.py:196` | v3 trace 的 `EventLog` 接 `event_sink=fanout_event(...)` —— 让引擎事件 fanout 给 observer（原生此处未接，导致 `llm_call_finished` 不达 observer） | **+7 行** |
 | `frontend-enterprise/src/App.tsx` | 路由块 259 行 → 5 行（配置化） | 净减 254 行 |
+| `backend/app/channels/__init__.py` | 渠道单实例锁接入 PG provider（`_acquire`/`_release`/`channel_services_running`） | **+39 行** |
+| `backend/app/channels/feishu_manager.py` | 非 SQLite 且有 provider → 锁域重定向（不再硬 raise） | **+18/−2** |
+| `backend/feishu_connector_worker.py` | `binding_lock_path` 支持 `CONNECTOR_LOCK_DIR` | **+3/−1** |
 
-> 其余 itc 功能（计量/审计/成本服务/看板页）**均不改上游源码**——
-> 后端走 ModuleRegistry 外部模块 + 独立 `itc_platform` 包，前端走新增文件 + 路由配置表。
+> 其余 itc 功能（计量/审计/成本服务/看板页/渠道锁）**均不改上游业务逻辑**——
+> 后端走 ModuleRegistry 外部模块 + 独立 `itc_platform` 包，前端走新增文件 + 路由配置表；
 
 ## itc 平台 API（`/api/enterprise/itc/*`）
 
@@ -173,6 +181,39 @@ capture/list/clear 一律透传原生；卸载该模块即完全退回原生行�
 > **与本次改动无关**（`git status` 对 `app/memory/`、`models.py` 无输出）。
 
 > 实际改动以《基础层设计.md》为准；此处为登记表，便于 `git diff` 对照与上游 merge。
+
+## 渠道接入 · PG 部署启用（FR-241）
+
+**背景**：上游把渠道 connector 的**单实例锁**挂在 SQLite 文件锁上（`channels/__init__.py`
+的 `_acquire_connector_process_lock`），路径从 SQLite 库路径推导。**PG 部署下无此路径 → 锁层失效
+→ 渠道守护起不来**（`main.py:100` fail-fast，整个应用崩）。故此前 `docker-compose.itc.yml`
+把 `STAFFDECK_ROLE` 置为 `api`（仅 API、不开渠道）。
+
+> **关键前提**：渠道的**运行时 SQL 本身已是 PG 安全**——入站/出站（`service_intake`/`service_outbox`/
+> `service_*_inbox`）全走 ORM，无 `INSERT OR IGNORE`/PRAGMA；`config_store.py` 有 `jsonb_set` PG 分支、
+> `delivery_days.py` 有 PG 分支；飞书子进程的**真实 DB 已由注册表解析到 PG**（`feishu_runtime.py:338`
+> 的 sqlite 路径**只当锁域**）。所以**只改锁层**，不动存储层。
+
+**做法**：把「单实例锁」抽象成「锁域 + 可插拔 provider」——SQLite 走原逻辑，PG 走
+**会话级咨询锁**（`pg_try_advisory_lock`，持一条裸连接至进程结束，进程亡即自动释放）+ 文件锁域重定向。
+
+| 文件 | 改动 |
+|------|------|
+| `itc_modules/channels_pg.py`（新） | 开关模块：`register()` 纯副作用，仅 PG 时安装 provider；`lock_root()` |
+| `itc_platform/channels/lock.py`（新） | `PgAdvisoryChannelLock`：`pg_try_advisory_lock` 会话级锁 |
+| `app/channels/__init__.py`（**MARKED**） | `_acquire`/`_release`/`channel_services_running` 三处接入 provider |
+| `app/channels/feishu_manager.py`（**MARKED**） | 硬 raise → 条件分支；非 SQLite 且有 provider 时锁域重定向到 `lock_root()` |
+| `feishu_connector_worker.py`（**MARKED**） | `binding_lock_path` 支持 `CONNECTOR_LOCK_DIR`（多副本锁域一致） |
+| `docker-compose.itc.yml` | `STAFFDECK_ROLE: all` + 追加 `itc_modules.channels_pg:register` + `CONNECTOR_LOCK_DIR=/data` |
+
+> **零回归**：provider 仅在显式加入 `STAFFDECK_HARNESS_MODULES` 时非 None；SQLite 部署下
+> `register()` 不安装 provider，原生行为一字不变（`smoke_channels_pg.py` 有断言）。
+
+**一行回滚**：`STAFFDECK_ROLE` 改回 `api` + 去掉 `,itc_modules.channels_pg:register`，重建。
+
+> ⚠️ **本次仅验了 SQLite 回归 + 组件 smoke**（`tests_itc/smoke_channels_pg.py` 通过；
+> 上游回归 74 passed / 8 failed，8 failed 为**无 PG/Windows 环境**预存问题，与改动无关）。
+> **PG 端到端起服（建绑定 + 消息往返）待真机确认**——渠道 fail-fast，任一 manager 起不来会崩应用。
 
 ## 前端基础层 + 品牌化（已落地）
 
