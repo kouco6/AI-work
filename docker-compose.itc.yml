@@ -40,6 +40,9 @@ services:
       STAFFDECK_HARNESS_DISABLED_MODULES: "memory.default"
       # 经 nginx 8080 对外访问
       CORS_ORIGINS: "http://172.16.204.64:8080,http://127.0.0.1:5173"
+      # 渠道 connector 只支持 SQLite 文件锁，PG 下会崩 → 置非渠道角色（仅 API）。
+      # 企微/钉钉等 IM 渠道（FR-241）在 PG 部署下暂不启用（upstream 限制）。
+      STAFFDECK_ROLE: "api"
     volumes:
       - staffdeck-data:/data
     restart: unless-stopped
