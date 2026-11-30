@@ -160,10 +160,26 @@ class HarnessV3Engine(TurnCoordinator):
         model = str(getattr(model_config, "model", "") or "")
         thinking, effort = _model_thinking(model_config)
         wc = self.runtime.worker_config
+        # MARKED (itc 二开): 联网搜索 provider 直连**真实**模型网关的 Anthropic 兼容
+        # /messages（本地 staffdeck 网关只代理 /v1/chat/completions，无 /messages）。
+        # 故注入真实网关 base（provider 会自拼 /messages）+ 真实密钥 + 模型名。fail-open：
+        # 任一缺失则搜索不可用，但对话回合照常。
+        itc_extra_env: dict[str, str] = {}
+        try:
+            from app.security.encryption import decrypt_secret
+
+            real_base = str(getattr(model_config, "base_url", "") or "").rstrip("/")
+            if real_base and getattr(model_config, "api_key_encrypted", None):
+                itc_extra_env["DEEPSEEK_SEARCH_BASE_URL"] = real_base
+                itc_extra_env["DEEPSEEK_SEARCH_MODEL"] = model
+                itc_extra_env["DEEPSEEK_API_KEY"] = decrypt_secret(model_config.api_key_encrypted)
+        except Exception:  # 搜索不可用不应阻断对话
+            itc_extra_env = {}
         cfg = HarnessV3WorkerConfig(
             harness_v3_root=wc.harness_v3_root, harness_v3_home=wc.harness_v3_home / request.tenant_id, node_bin=wc.node_bin,
             model=model, model_base_url=self.runtime.model_base_url, thinking=thinking, reasoning_effort=effort,
             permission_mode=wc.permission_mode, initialize_timeout_seconds=wc.initialize_timeout_seconds, request_timeout_seconds=wc.request_timeout_seconds,
+            extra_env=itc_extra_env,
         )
         cwd = harness_task_workspace_path(tenant_id=request.tenant_id, session_id=session.id, task_frame_id=f"turn-{self.user_message_id or session.id}", db=self.db)
         cwd.mkdir(parents=True, exist_ok=True)

@@ -41,7 +41,11 @@ SDK_SRC_REL = ("python", "sdk", "src")
 DISABLED_ROWS: tuple[str, ...] = (
     "tool-bash", "tool-pwsh", "tool-fs", "tool-fs-search", "tool-str-replace-editor",
     "skill", "skill-filesystem", "skill-badge", "tool-skill",
-    "web", "web-search-deepseek", "web-fetch-http", "tool-web",
+    # MARKED (itc 二开): 引擎原生 web 工具（web_search / web_fetch）**不再禁用**，
+    # 让数字员工能自主联网搜索/抓取。搜索 provider 走部署模型网关的 Anthropic 兼容
+    # /messages + 原生 web_search 工具（见 render_patch 的 web-search-deepseek 配置与
+    # __init__ 注入的 DEEPSEEK_SEARCH_* —— 由 engine_host 填真实 base/key）。
+    # 原禁用行："web", "web-search-deepseek", "web-fetch-http", "tool-web",
     "tool-subagent", "tool-subagent-fork", "tool-subagent-control", "tool-subagent-list-agents", "tool-subagent-report",
     "tool-workflow", "tool-todo", "tool-goal", "tool-ralph", "plan-mode", "goal", "goal-round-driver", "command-goal",
     "tool-jobs", "session-telemetry-otel", "session-title-llm",
@@ -49,9 +53,13 @@ DISABLED_ROWS: tuple[str, ...] = (
 
 RUNTIME_PERSONA = (
     "You are a StaffDeck digital employee runtime. Follow the persona, memory and SOP "
-    "context injected at the start of each step. Use only the provided mcp__staffdeck__* tools "
+    "context injected at the start of each step. Use the provided mcp__staffdeck__* tools "
     "to search knowledge, read skills, invoke business tools or run sandboxed commands; "
-    "cite knowledge results with their [N] labels. Reply in the user's language."
+    "cite knowledge results with their [N] labels. "
+    # MARKED (itc 二开): 允许使用引擎原生联网工具自主检索网络信息。
+    "Use the web_search and web_fetch tools to look up information on the internet when the task "
+    "needs external/up-to-date facts, and cite sources with markdown links. "
+    "Reply in the user's language."
 )
 
 
@@ -138,6 +146,15 @@ def render_patch(*, mcp_url: str, persona: str = RUNTIME_PERSONA, disabled: tupl
         "  config:",
         "    provider: deepseek-official",
         "    model: !!js process.env.STAFFDECK_MODEL_NAME",
+        "",
+        # MARKED (itc 二开): 联网搜索 provider — 指向部署模型网关的 Anthropic 兼容端点。
+        # baseURL 用 DEEPSEEK_SEARCH_BASE_URL（= 真实网关 {base}/messages），key 复用 DEEPSEEK_API_KEY，
+        # 二者由 engine_host 注入 env（真实网关地址/密钥，非内部 staffdeck 网关）。
+        "- id: web-search-deepseek",
+        "  config:",
+        "    apiKeyEnv: DEEPSEEK_API_KEY",
+        "    baseURL: !!js process.env.DEEPSEEK_SEARCH_BASE_URL || undefined",
+        "    model: !!js process.env.DEEPSEEK_SEARCH_MODEL || undefined",
         "",
     ]
     for row in disabled:
