@@ -2,7 +2,7 @@ import { ApiOutlined, CheckOutlined, ExperimentOutlined, ToolOutlined } from '..
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Activity, Copy, FlaskConical, RotateCcw, TerminalSquare, Users, XCircle } from 'lucide-react';
+import { Activity, Copy, FlaskConical, RotateCcw, TerminalSquare, Upload, Users, XCircle } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
 
 import { api, TENANT_ID } from '../api/client';
@@ -304,6 +304,22 @@ export default function ToolsPage({ currentUser, onLogout }: ToolPageProps = {})
     }
   }
 
+  async function publishToolToGallery(row: ToolRead) {
+    if (!agentId) return;
+    try {
+      await api.post(
+        `/api/enterprise/tools/${encodeURIComponent(row.id)}/publish-to-gallery?tenant_id=${TENANT_ID}&agent_id=${encodeURIComponent(agentId)}`,
+      );
+      notify.success('已发布到广场');
+      announceEnterpriseCapabilityCatalogChange({
+        resourceType: 'tool',
+        agentId: agentId || undefined,
+      });
+    } catch (error) {
+      notify.error(error instanceof Error ? error.message : '发布到广场失败');
+    }
+  }
+
   function handleCreateAction(key: string) {
     if (key === 'blank') {
       navigate('/enterprise/tools/new');
@@ -484,6 +500,12 @@ export default function ToolsPage({ currentUser, onLogout }: ToolPageProps = {})
             <FlaskConical />
             测试
           </DropdownMenuItem>
+          {!isOverallAgent && canManageCurrentScope && !isMcpChild && (
+            <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => void publishToolToGallery(row)}>
+              <Upload />
+              发布到广场
+            </DropdownMenuItem>
+          )}
           {canManageCurrentScope && !isMcpChild && (
             <>
               <DropdownMenuSeparator className="my-[2px] bg-[#eef0f4]" />

@@ -575,6 +575,37 @@ def delete_tool(
     return {"status": "deleted"}
 
 
+@router.post("/{tool_id}/publish-to-gallery", response_model=ToolRead)
+def publish_tool_to_gallery(
+    tool_id: str,
+    tenant_id: str = Query(...),
+    agent_id: str = Query(...),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> ToolRead:
+    """把某员工私有的工具发布到开放广场（全员可复制）。
+
+    照搬 SOP 的 ``publish-to-gallery`` 语义：调用者需能管理 ``agent_id`` 指向的员工，
+    且该工具绑定在该员工名下。发布 = 在整体智能体名下建一条 open-gallery 绑定，
+    广场「工具」列随即显示（``is_open_gallery_resource`` 判定）。
+    """
+    row = _get_tool(db, tenant_id, tool_id)
+    agent = ensure_agent_scope_manager(db, tenant_id, agent_id, current_user)
+    if agent is None or agent.is_overall:
+        raise HTTPException(status_code=400, detail="A non-overall agent is required")
+    metadata_by_id = resource_binding_metadata(db, tenant_id, agent.id, "tool")
+    if is_open_gallery_resource(db, tenant_id, "tool", row):
+        return tool_read(row, metadata_by_id.get(row.id))
+    if _tool_binding(db, tenant_id, agent.id, row.id) is None:
+        raise HTTPException(status_code=404, detail="Tool not visible to this agent")
+    ensure_open_gallery_binding(
+        db, tenant_id, "tool", row.id, "active" if row.enabled else "inactive"
+    )
+    db.commit()
+    db.refresh(row)
+    return tool_read(row, metadata_by_id.get(row.id))
+
+
 @router.post("/{tool_id}/test", response_model=ToolResult)
 def test_tool(
     tool_id: str,
