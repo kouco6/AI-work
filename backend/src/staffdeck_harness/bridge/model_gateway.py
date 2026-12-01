@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 CHAT_COMPLETIONS_PATH = "/v1/chat/completions"
 # The engine sends a 256k default; we never let a single step exceed the model's own cap.
 _MAX_TOKENS_FLOOR = 256
+# MARKED (itc 二开): 允许通过的引擎原生「联网」工具名，与 mcp__staffdeck__* 一并放行，
+# 使数字员工能自主联网搜索/抓取。其余引擎原生工具仍被过滤（走平台层）。
+ITC_WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -146,7 +149,7 @@ class ModelGateway:
         wire["messages"] = _vision_messages(wire["messages"], getattr(act.host, "image_payloads", ()))
         allowed_names = getattr(act.host, "model_tool_names", None)
         if callable(allowed_names) and "tools" in wire:
-            allowed = {f"mcp__staffdeck__{name}" for name in allowed_names()}
+            allowed = {f"mcp__staffdeck__{name}" for name in allowed_names()} | ITC_WEB_TOOL_NAMES
             wire["tools"] = [tool for tool in wire["tools"] if (tool.get("function") or {}).get("name") in allowed]
             if not wire["tools"]:
                 wire.pop("tools")
