@@ -936,24 +936,34 @@ def bucket_read_with_stats(row: KnowledgeBucket, chunk_count: int) -> KnowledgeB
     return item
 
 
+def _bucket_select_column(column: str, dialect: str) -> str:
+    # MARKED (itc 二开): ``CAST(x AS BLOB)`` 是 SQLite 专有写法（避免非法 UTF-8 解码问题）；
+    # PostgreSQL 无 ``blob`` 类型，会报 ``type "blob" does not exist``。故仅 SQLite 做转换，
+    # 其它方言直接取原值（下游 ``_safe_text`` / ``_safe_json_object`` 对 str/bytes 均可）。
+    if dialect == "sqlite":
+        return f"CAST({column} AS BLOB) AS {column}"
+    return column
+
+
 def _safe_document_bucket_rows(
     db: Session, tenant_id: str, document_id: str
 ) -> list[Mapping[str, Any]]:
+    col = lambda name: _bucket_select_column(name, db.get_bind().dialect.name)  # noqa: E731
     return list(
         db.execute(
             text(
-                """
+                f"""
                 SELECT
                     id,
                     tenant_id,
                     knowledge_base_id,
                     knowledge_base_version_id,
                     document_id,
-                    CAST(bucket_key AS BLOB) AS bucket_key,
-                    CAST(title AS BLOB) AS title,
-                    CAST(summary AS BLOB) AS summary,
+                    {col('bucket_key')},
+                    {col('title')},
+                    {col('summary')},
                     token_estimate,
-                    CAST(metadata_json AS BLOB) AS metadata_json,
+                    {col('metadata_json')},
                     created_at,
                     updated_at
                 FROM knowledge_buckets
@@ -969,10 +979,11 @@ def _safe_document_bucket_rows(
 
 
 def _safe_bucket_chunk_rows(db: Session, tenant_id: str, bucket_id: str) -> list[Mapping[str, Any]]:
+    col = lambda name: _bucket_select_column(name, db.get_bind().dialect.name)  # noqa: E731
     return list(
         db.execute(
             text(
-                """
+                f"""
                 SELECT
                     id,
                     tenant_id,
@@ -981,10 +992,10 @@ def _safe_bucket_chunk_rows(db: Session, tenant_id: str, bucket_id: str) -> list
                     document_id,
                     bucket_id,
                     chunk_index,
-                    CAST(content AS BLOB) AS content,
-                    CAST(summary AS BLOB) AS summary,
-                    CAST(source_ref AS BLOB) AS source_ref,
-                    CAST(metadata_json AS BLOB) AS metadata_json,
+                    {col('content')},
+                    {col('summary')},
+                    {col('source_ref')},
+                    {col('metadata_json')},
                     created_at,
                     updated_at
                 FROM knowledge_chunks
