@@ -884,6 +884,7 @@ def update_agent_models(
         if binding.model_config_id not in enabled_ids:
             raise HTTPException(status_code=400, detail="绑定的模型不存在或未启用")
     _delete_agent_model_bindings(db, request.tenant_id, agent_id)
+    db.flush()  # 先落 DELETE，避免 INSERT 撞 uq_agent_model_binding 唯一键（UoW 先插后删）
     for binding in request.bindings:
         db.add(
             AgentModelBinding(
