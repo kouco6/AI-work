@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 import AppHeader from '../components/AppHeader';
 import { StatCard } from '../components/StatCard';
@@ -34,6 +35,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 /** 任务台（FR-196 / D-16 / D-17）：人写目标发布 → 系统按复杂度自动分配。 */
 export default function TaskConsolePage({ onLogout }: TaskConsolePageProps) {
+  const navigate = useNavigate();
   const [goal, setGoal] = useState('');
   const [publishing, setPublishing] = useState(false);
   const [last, setLast] = useState<TaskRow | null>(null);
@@ -56,10 +58,16 @@ export default function TaskConsolePage({ onLogout }: TaskConsolePageProps) {
     setPublishing(true);
     try {
       const created = await api.post<TaskRow>(`/api/enterprise/itc/tasks?${Q}`, { title });
-      setLast(created);
       setGoal('');
-      notify.success(created.kind === 'coordinated' ? '已发布，系统请军师接单' : '已发布，进入执行层认领');
       await tasks.refetch();
+      setLast(created);
+      // 协作型任务改由「我的团队」承载（军师拆解 + 成员执行 + 队长收口）→ 引导跳转
+      if (created.kind === 'coordinated') {
+        notify.success('这是协作型目标，已为你转到「我的团队」');
+        navigate('/enterprise/teams');
+      } else {
+        notify.success('已发布，进入执行层认领');
+      }
     } catch (e) {
       notify.error(e instanceof Error ? e.message : '发布失败');
     } finally {
@@ -128,13 +136,13 @@ export default function TaskConsolePage({ onLogout }: TaskConsolePageProps) {
       <div className="mt-[20px] rounded-[16px] border-[0.5px] border-[#e3e7f1] bg-white p-[20px]">
         <div className="text-[14px] font-semibold text-[#18181a]">要做什么？</div>
         <div className="mt-[4px] text-[12px] text-[#757f9c]">
-          你只负责写目标。发布后：协调型任务（含协作/跨部门等）由系统从军师池择优；执行型任务进入执行层自主认领。
+          你只负责写目标。执行型任务进入执行层自主认领；需要多 Agent 协作（军师拆解、多名执行层协同）请前往「我的团队」。
         </div>
         <textarea
           value={goal}
           onChange={(e) => setGoal(e.target.value)}
           rows={3}
-          placeholder="例如：整理本周三个竞品的价格变动并输出对比表（含「协作」触发协调型）"
+          placeholder="例如：整理本周三个竞品的价格变动并输出对比表"
           className="mt-[12px] w-full resize-none rounded-[10px] border-[0.5px] border-[#e3e7f1] px-[14px] py-[10px] text-[13px] text-[#18181a] outline-none focus:border-[var(--accent)]"
         />
         <div className="mt-[12px] flex justify-end">
@@ -165,43 +173,19 @@ export default function TaskConsolePage({ onLogout }: TaskConsolePageProps) {
               已进入执行层自主认领。可由执行员工按能力标签领活，或由你
               <span className="mx-[4px] text-[#18181a]">在任务列表直接改派</span>。
             </div>
-          ) : last.assign_detail?.candidates?.length ? (
-            <div className="mt-[14px]">
-              <div className="mb-[8px] text-[13px] text-[#464c5e]">
-                系统从军师池择优（D-17：展示三项分项得分）：
-              </div>
-              <table className="w-full text-[12px]">
-                <thead className="text-[#757f9c]">
-                  <tr>
-                    <th className="pb-[8px] text-left font-normal">军师</th>
-                    <th className="pb-[8px] text-right font-normal">能力匹配 ×0.5</th>
-                    <th className="pb-[8px] text-right font-normal">空闲度 ×0.2</th>
-                    <th className="pb-[8px] text-right font-normal">成功率 ×0.3</th>
-                    <th className="pb-[8px] text-right font-normal">综合得分</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {last.assign_detail.candidates.map((c, i) => (
-                    <tr key={c.agent_id} className={`border-t-[0.5px] border-[#eef0f4] ${i === 0 ? 'bg-[#f5f9ff]' : ''}`}>
-                      <td className="py-[8px] text-[#18181a]">
-                        {i === 0 && <span className="mr-[6px] text-[var(--accent)]">★</span>}
-                        {nameOf(c.agent_id)}
-                      </td>
-                      <td className="py-[8px] text-right text-[#464c5e]">{(c.capability * 100).toFixed(0)}%</td>
-                      <td className="py-[8px] text-right text-[#464c5e]">{(c.idleness * 100).toFixed(0)}%</td>
-                      <td className="py-[8px] text-right text-[#464c5e]">{(c.success * 100).toFixed(0)}%</td>
-                      <td className="py-[8px] text-right font-semibold text-[#18181a]">{c.score.toFixed(3)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div className="mt-[8px] text-[12px] text-[#757f9c]">
-                综合得分 = 能力匹配度 × 0.5 + 空闲度 × 0.2 + 历史成功率 × 0.3。军师之间不竞标（D-17）。
-              </div>
-            </div>
           ) : (
-            <div className="mt-[12px] text-[13px] text-[#757f9c]">
-              军师池暂无在岗军师（需先创建「协调层·军师」员工）。任务暂存待分配。
+            <div className="mt-[12px] flex items-center gap-[12px] rounded-[10px] bg-[#f5f9ff] px-[14px] py-[12px]">
+              <div className="min-w-0 flex-1 text-[13px] leading-[19px] text-[#464c5e]">
+                这是协作型目标。多 Agent 协作（军师拆解、执行层分工协同、队长收口）
+                在「我的团队」里进行——请到团队中以队长发起协作。
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/enterprise/teams')}
+                className="shrink-0 rounded-[10px] bg-[var(--accent)] px-[16px] py-[8px] text-[13px] text-white transition-opacity hover:opacity-90"
+              >
+                前往我的团队
+              </button>
             </div>
           )}
 
