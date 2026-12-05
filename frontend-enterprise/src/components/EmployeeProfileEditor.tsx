@@ -21,8 +21,9 @@ import { api, TENANT_ID } from '../api/client';
 import type { EnterpriseAuthUser } from '../auth';
 import { employeeDisplayName, employeeProfile } from '../employee';
 import { ORG_LEVELS, inferOrgLevel } from '../lib/orgLevels';
-import type { AgentProfileRead } from '../types';
+import type { AgentProfileRead, ModelConfigRead } from '../types';
 import EmployeeAvatar from './EmployeeAvatar';
+import { ModelConfigDropdown } from './ModelConfigDropdown';
 import { useEmployeeDetails } from '../hooks/useEmployeeDetails';
 
 type EmployeeProfileFormValues = {
@@ -77,6 +78,8 @@ export default function EmployeeProfileEditor({
   const agent = useEmployeeDetails(inputAgent, open);
   const [form, setForm] = useState<EmployeeProfileFormValues>(BLANK_FORM);
   const [saving, setSaving] = useState(false);
+  const [modelConfigs, setModelConfigs] = useState<ModelConfigRead[]>([]);
+  const [boundModelId, setBoundModelId] = useState('');  // '' = 继承全局默认
   const profile = useMemo(() => employeeProfile(agent), [agent]);
 
   const update = (patch: Partial<EmployeeProfileFormValues>) => setForm((prev) => ({ ...prev, ...patch }));
@@ -101,6 +104,20 @@ export default function EmployeeProfileEditor({
       status: agent.status === 'archived' ? 'archived' : 'active',
       publishedToGallery: agent.metadata?.published_to_gallery === true,
     });
+    // 加载可用模型 + 该员工当前绑定（'' = 继承全局默认）
+    void api
+      .get<ModelConfigRead[]>(`/api/enterprise/model-configs?tenant_id=${TENANT_ID}`)
+      .then((rows) => setModelConfigs(rows.filter((m) => m.enabled)))
+      .catch(() => setModelConfigs([]));
+    void api
+      .get<Array<{ role: string; model_config_id: string; source?: string }>>(
+        `/api/enterprise/agents/${agent.id}/models?tenant_id=${TENANT_ID}`,
+      )
+      .then((rows) => {
+        const bound = rows.find((r) => r.role === 'default' && r.source === 'agent');
+        setBoundModelId(bound?.model_config_id || '');
+      })
+      .catch(() => setBoundModelId(''));
   }, [agent, open, profile]);
 
   async function save() {
@@ -141,6 +158,11 @@ export default function EmployeeProfileEditor({
         status: form.status,
         harness_max_actions: Math.max(1, Math.min(100, form.harnessMaxActions || 32)),
         metadata,
+      });
+      // 同步员工模型绑定（'' = 清空该员工绑定，回落全局默认）
+      await api.put(`/api/enterprise/agents/${agent.id}/models`, {
+        tenant_id: TENANT_ID,
+        bindings: boundModelId ? [{ role: 'default', model_config_id: boundModelId }] : [],
       });
       notify.success('数字员工档案已更新');
       onSaved?.(saved);
@@ -223,10 +245,27 @@ export default function EmployeeProfileEditor({
                 <Textarea rows={4} value={form.personaPrompt} placeholder="员工在对话中的角色、人设、回复风格和执行边界" onChange={(event) => update({ personaPrompt: event.target.value })} />
               </LabeledField>
               <LabeledField label="默认模型">
-                <div className="flex min-h-10 items-center rounded-[10px] border border-[#e3e7f1] bg-[#f7f8fa] px-3 text-[13px] text-[#59627a]">
-                  统一继承模型配置中的全局默认模型
+                <div className="flex flex-wrap items-center gap-[8px]">
+                  <ModelConfigDropdown
+                    models={modelConfigs}
+                    value={boundModelId}
+                    onChange={(modelId) => setBoundModelId(modelId)}
+                    placeholder="继承全局默认"
+                    align="start"
+                  />
+                  {boundModelId && (
+                    <UIButton
+                      variant="ghost"
+                      className="h-8 px-3 text-[12px] text-[#757f9c]"
+                      onClick={() => setBoundModelId('')}
+                    >
+                      改为继承全局默认
+                    </UIButton>
+                  )}
                 </div>
-                <span className="text-[11px] text-muted-foreground">员工不再单独绑定模型；切换全局默认模型后，所有员工立即生效。</span>
+                <span className="text-[11px] text-muted-foreground">
+                  未指派时继承全局默认模型；可为不同员工指派不同模型（如军师用强模型、执行层用便宜模型）。
+                </span>
               </LabeledField>
 
               <div className="rounded-[14px] border border-[#e3e7f1] bg-[#fafbfc] p-[14px]">

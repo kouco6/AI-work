@@ -870,11 +870,31 @@ def update_agent_models(
     current_user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     _ensure_can_manage_agent(_get_agent(db, request.tenant_id, agent_id), current_user)
-    # Employee-specific model selection has been retired. Keep this endpoint as a backwards-
-    # compatible reset operation so older clients cannot recreate legacy bindings.
+    # 恢复「管理员给员工指派模型」：全量替换该员工的模型绑定（bindings 为空 = 回落全局默认）。
+    enabled_ids = {
+        row.id
+        for row in db.exec(
+            select(ModelConfig).where(
+                ModelConfig.tenant_id == request.tenant_id,
+                ModelConfig.enabled == True,  # noqa: E712
+            )
+        ).all()
+    }
+    for binding in request.bindings:
+        if binding.model_config_id not in enabled_ids:
+            raise HTTPException(status_code=400, detail="绑定的模型不存在或未启用")
     _delete_agent_model_bindings(db, request.tenant_id, agent_id)
+    for binding in request.bindings:
+        db.add(
+            AgentModelBinding(
+                tenant_id=request.tenant_id,
+                agent_id=agent_id,
+                role=binding.role,
+                model_config_id=binding.model_config_id,
+            )
+        )
     db.commit()
-    return {"status": "updated", "agent_id": agent_id}
+    return {"status": "updated", "agent_id": agent_id, "count": len(request.bindings)}
 
 
 @enterprise_router.get("/{agent_id}/models", response_model=list[dict[str, object]])
@@ -886,6 +906,13 @@ def get_agent_models(
 ) -> list[dict[str, object]]:
     agent = _get_agent(db, tenant_id, agent_id)
     _ensure_can_access_agent(agent, current_user)
+    rows = db.exec(
+        select(AgentModelBinding).where(
+            AgentModelBinding.tenant_id == tenant_id,
+            AgentModelBinding.agent_id == agent_id,
+        )
+    ).all()
+    bindings = {row.role: row.model_config_id for row in rows}
     default = db.exec(
         select(ModelConfig).where(
             ModelConfig.tenant_id == tenant_id,
@@ -893,9 +920,17 @@ def get_agent_models(
             ModelConfig.enabled == True,  # noqa: E712
         )
     ).first()
-    if default is None:
-        return []
-    return [{"role": "default", "model_config_id": default.id, "effective": False}]
+    result: list[dict[str, object]] = []
+    # default：员工绑定优先，否则回落全局默认
+    if "default" in bindings:
+        result.append({"role": "default", "model_config_id": bindings["default"], "effective": True, "source": "agent"})
+    elif default is not None:
+        result.append({"role": "default", "model_config_id": default.id, "effective": True, "source": "global_default"})
+    # 其余 role（router/step/response/general_skill）的员工绑定
+    for role, model_config_id in bindings.items():
+        if role != "default":
+            result.append({"role": role, "model_config_id": model_config_id, "effective": True, "source": "agent"})
+    return result
 
 
 @chat_router.get("", response_model=list[AgentProfileRead])

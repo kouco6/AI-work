@@ -2847,10 +2847,8 @@ def _seed_agent_branch_state(conn, inspector, tables: set[str]) -> None:
             for row in rows:
                 _seed_agent_knowledge_branch(conn, agent_id, row)
 
-    if "agent_model_bindings" in tables:
-        # Employee-level model selection has been retired. Clearing legacy rows during startup
-        # prevents older databases or clients from silently pinning employees to stale models.
-        conn.execute(text("DELETE FROM agent_model_bindings"))
+    # 注：曾在此处 `DELETE FROM agent_model_bindings`（D-04 取消员工级模型）。
+    # 现已恢复「管理员给员工指派模型」，故不再于启动时清空员工模型绑定。
 
 
 def _normalize_agent_branch_rows(conn, tables: set[str]) -> None:

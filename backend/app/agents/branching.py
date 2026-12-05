@@ -7,6 +7,7 @@ from sqlmodel import Session, select
 
 from app.db.models import (
     AgentKnowledgeBranch,
+    AgentModelBinding,
     AgentProfile,
     AgentResourceBinding,
     AgentSkillBranch,
@@ -1003,12 +1004,28 @@ def rollback_knowledge_branch(
 def model_for_agent(
     db: Session, tenant_id: str, agent_id: str | None, role: str = "default"
 ) -> ResolvedModelConfig | None:
-    """Resolve every employee task through the tenant's enabled default model.
+    """按员工解析模型：**员工绑定优先**（精确 role → default），无绑定或绑定的模型不可用则回落全局默认。
 
-    ``agent_id`` and ``role`` remain in the signature for call-site compatibility. Employee-level
-    model bindings are intentionally no longer part of runtime model selection.
+    管理员可为不同员工指派不同模型（军师用强模型、执行层用便宜模型）；未指派的员工
+    继承全局默认。绑定失效时 **fail-open** 回落默认，绝不让一轮对话卡死。
     """
-    _ = agent_id, role
+    # 1) 员工级绑定（先精确 role，再 default）
+    if agent_id:
+        for wanted_role in (role, "default"):
+            binding = db.exec(
+                select(AgentModelBinding).where(
+                    AgentModelBinding.tenant_id == tenant_id,
+                    AgentModelBinding.agent_id == agent_id,
+                    AgentModelBinding.role == wanted_role,
+                )
+            ).first()
+            if binding is not None:
+                try:
+                    return resolve_model_config_for_runtime(db, tenant_id, binding.model_config_id)
+                except Exception:
+                    # 绑定指向的模型被删/禁用 → 回落全局默认
+                    break
+    # 2) 全局默认
     model = db.exec(
         select(ModelConfig).where(
             ModelConfig.tenant_id == tenant_id,
