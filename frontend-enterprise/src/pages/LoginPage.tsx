@@ -1,24 +1,20 @@
 import { useState, type KeyboardEvent } from 'react';
+import { ArrowRight, Eye, EyeOff, Lock, LogIn, User } from 'lucide-react';
 
 import { api, TENANT_ID } from '../api/client';
 import { setEnterpriseAuthSession, type EnterpriseAuthSession } from '../auth';
-import AppHeader from '../components/AppHeader';
 import BrandLogo from '../components/BrandLogo';
-import IconFieldClear from '../assets/icons/field-clear.svg?react';
-import IconFieldEye from '../assets/icons/field-eye.svg?react';
-import IconFieldEyeOn from '../assets/icons/field-eye-on.svg?react';
+import officeHero from '../assets/itc-office-hero.png';
 
 export type LoginPageProps = {
   onLogin: (session: EnterpriseAuthSession) => void;
 };
 
 /**
- * Signed-out landing / login page. 原为 系统 全幅 hero + 产品预览图，
- * 现按 itc 品牌化移除产品截图（避免残留 系统 界面/logo/teal 元素）。
- * 点击「登录」下滑展开凭证表单。
+ * 登录页（itc 品牌化）——按新 UI 设计（效果图 01）重做：
+ * 左侧品牌 + 3D 数字办公室主视觉，右侧卡片式「账号登录」。
  */
 export default function LoginPage({ onLogin }: LoginPageProps) {
-  const [showForm, setShowForm] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -55,77 +51,69 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
     if (event.key === 'Enter') void login();
   }
 
-  const inputBaseClass =
-    'flex h-[44px] w-full items-center gap-[8px] rounded-[10px] border bg-white px-[16px] transition-colors';
+  const fieldClass = (error: string, filled: boolean) =>
+    `flex h-[46px] w-full items-center gap-[10px] rounded-[10px] border bg-white px-[14px] transition-colors ${
+      error ? 'border-[#f54a45]' : filled ? 'border-[#1a71ff]' : 'border-[#e3e7f1] focus-within:border-[#1a71ff]'
+    }`;
 
   return (
-    <div className="relative flex min-h-screen flex-col bg-white">
-      <AppHeader
-        className="h-[60px] shrink-0 px-[32px]"
-        left={<BrandLogo markSize={28} />}
-        right={null}
-      />
-
-      <main className="flex flex-1 flex-col items-center px-[32px]">
-        <div className="flex flex-col items-center pt-[60px]">
-          <span className="flex items-center justify-center rounded-[10px] border-[0.5px] border-[#e3e7f1] bg-[#f6f6f6] px-[20px] py-[6px] text-[14px] text-[#464c5e]">
-            我们来做什么？
-          </span>
-          <h1 className="mt-[6px] text-center text-[54px] font-semibold leading-[80px] tracking-[1.08px] text-[#18181a]">
-            itc
-            <br />
-            AI数字员工平台
+    <div className="relative min-h-screen bg-[linear-gradient(135deg,#eaf1fb_0%,#f5f8fd_45%,#eef3fb_100%)]">
+      <div className="mx-auto flex min-h-screen max-w-[1600px] flex-col px-[32px] py-[24px] lg:grid lg:grid-cols-[1.25fr_minmax(380px,440px)] lg:items-center lg:gap-[40px]">
+        {/* 左：品牌 + 3D 数字办公室主视觉 */}
+        <div className="relative flex flex-col">
+          <div className="pt-[8px]">
+            <BrandLogo markSize={30} />
+          </div>
+          <h1 className="mt-[40px] text-[40px] font-bold leading-[1.15] tracking-tight text-[#122a4d] lg:mt-[56px] lg:text-[52px]">
+            <span className="text-[#1a71ff]">AI</span>数字员工平台
           </h1>
+          <p className="mt-[16px] max-w-[560px] text-[15px] leading-[24px] text-[#5b6b85]">
+            调度数字员工与知识，让任务在同一个工作台协同推进。
+          </p>
+          <img
+            src={officeHero}
+            alt="数字办公室"
+            className="mt-[24px] w-full max-w-[760px] select-none object-contain"
+            draggable={false}
+          />
+        </div>
 
-          {!showForm ? (
-            <button
-              type="button"
-              onClick={() => setShowForm(true)}
-              className="mt-[24px] flex items-center justify-center rounded-[10px] bg-[#18181a] px-[36px] py-[10px] text-[16px] font-normal text-white transition-colors hover:bg-[#18181a]/90"
-            >
-              登录
-            </button>
-          ) : (
+        {/* 右：登录卡 */}
+        <div className="flex items-center justify-center lg:justify-end">
+          <div className="w-full max-w-[440px] rounded-[24px] border-[0.5px] border-[#e3e7f1] bg-white p-[32px] shadow-[0_24px_60px_-24px_rgba(26,113,255,0.25)] lg:p-[40px]">
+            <div className="flex size-[46px] items-center justify-center rounded-[14px] bg-[#eaf1ff]">
+              <LogIn className="size-[22px] text-[#1a71ff]" />
+            </div>
+            <h2 className="mt-[18px] text-[26px] font-semibold text-[#122a4d]">账号登录</h2>
+
             <form
-              className="mt-[24px] flex w-[320px] flex-col duration-300 ease-out animate-in fade-in slide-in-from-top-4"
+              className="mt-[24px] flex flex-col"
               onSubmit={(event) => {
                 event.preventDefault();
                 void login();
               }}
             >
-              <div
-                className={`${inputBaseClass} ${usernameError ? 'border-[#f54a45]' : username ? 'border-[#18181a]' : 'border-[#e3e7f1]'}`}
-              >
+              <label className="text-[13px] text-[#464c5e]">企业账号</label>
+              <div className={`mt-[8px] ${fieldClass(usernameError, Boolean(username))}`}>
+                <User className="size-[18px] shrink-0 text-[#9aa7bd]" />
                 <input
                   value={username}
                   autoComplete="username"
-                  placeholder="请输入账号"
+                  placeholder="请输入企业账号"
                   aria-label="账号"
                   onChange={(event) => {
                     setUsername(event.target.value);
                     if (usernameError) setUsernameError('');
                   }}
                   onKeyDown={onFieldKeyDown}
-                  className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-[#18181a] outline-none placeholder:text-[#757f9c]"
+                  className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-[#18181a] outline-none placeholder:text-[#9aa7bd]"
                 />
-                {username && (
-                  <button
-                    type="button"
-                    aria-label="清空账号"
-                    onClick={() => {
-                      setUsername('');
-                      setUsernameError('');
-                    }}
-                    className="grid size-[18px] shrink-0 place-items-center text-[#667085] outline-none transition-colors hover:text-[#464c5e]"
-                  >
-                    <IconFieldClear className="size-[18px]" />
-                  </button>
-                )}
               </div>
+              {usernameError && <span className="mt-[6px] text-[12px] text-[#f54a45]">{usernameError}</span>}
 
-              <div
-                className={`mt-[24px] ${inputBaseClass} ${passwordError ? 'border-[#f54a45]' : password ? 'border-[#18181a]' : 'border-[#e3e7f1]'}`}
-              >
+              <label className="mt-[20px] text-[13px] text-[#464c5e]">密码</label>
+              <div className={`mt-[8px] ${fieldClass(passwordError, Boolean(password))}`}>
+                <Lock className="size-[18px] shrink-0 text-[#9aa7bd]" />
                 <input
                   value={password}
                   type={showPassword ? 'text' : 'password'}
@@ -137,33 +125,31 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
                     if (passwordError) setPasswordError('');
                   }}
                   onKeyDown={onFieldKeyDown}
-                  className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-[#18181a] outline-none placeholder:text-[#757f9c]"
+                  className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-[#18181a] outline-none placeholder:text-[#9aa7bd]"
                 />
                 <button
                   type="button"
                   aria-label={showPassword ? '隐藏密码' : '显示密码'}
                   onClick={() => setShowPassword((prev) => !prev)}
-                  className="grid size-[18px] shrink-0 place-items-center text-[#677185] outline-none transition-colors hover:text-[#464c5e]"
+                  className="grid shrink-0 place-items-center text-[#9aa7bd] outline-none transition-colors hover:text-[#464c5e]"
                 >
-                  {showPassword ? (
-                    <IconFieldEyeOn className="size-[18px]" />
-                  ) : (
-                    <IconFieldEye className="size-[18px]" />
-                  )}
+                  {showPassword ? <EyeOff className="size-[18px]" /> : <Eye className="size-[18px]" />}
                 </button>
               </div>
+              {passwordError && <span className="mt-[6px] text-[12px] text-[#f54a45]">{passwordError}</span>}
 
               <button
                 type="submit"
                 disabled={loading}
-                className="mt-[24px] flex h-[40px] w-[120px] items-center justify-center self-center rounded-[10px] bg-[#18181a] text-[16px] font-normal text-white transition-colors hover:bg-[#18181a]/90 disabled:cursor-not-allowed disabled:opacity-60"
+                className="mt-[28px] flex h-[48px] w-full items-center justify-center gap-[8px] rounded-[10px] bg-[#1a71ff] text-[15px] font-medium text-white transition-colors hover:bg-[#0f63f0] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {loading ? '登录中…' : '登录'}
+                {loading ? '登录中…' : '登录工作台'}
+                {!loading && <ArrowRight className="size-[18px]" />}
               </button>
             </form>
-          )}
+          </div>
         </div>
-      </main>
+      </div>
     </div>
   );
 }

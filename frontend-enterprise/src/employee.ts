@@ -19,6 +19,17 @@ import avatarProject from './assets/staffdeck/staffdeck-avatar-project.png';
 import avatarQuality from './assets/staffdeck/staffdeck-avatar-quality.png';
 import avatarSales from './assets/staffdeck/staffdeck-avatar-sales.png';
 import avatarService from './assets/staffdeck/staffdeck-avatar-service.png';
+// itc 二次开发：新 UI 设计的 10 个 3D 角色头像（作为可选预设追加）
+import roleCoordinator from './assets/staffdeck/role-avatars/01-任务协调员.png';
+import roleMarketInsight from './assets/staffdeck/role-avatars/02-市场洞察助手.png';
+import roleStrategyAnalyst from './assets/staffdeck/role-avatars/03-战略分析师.png';
+import rolePlanningEngineer from './assets/staffdeck/role-avatars/04-企划工程师.png';
+import rolePlanningQa from './assets/staffdeck/role-avatars/05-企划质检官.png';
+import roleDataAnalyst from './assets/staffdeck/role-avatars/06-数据分析助手.png';
+import roleProductManager from './assets/staffdeck/role-avatars/07-产品经理.png';
+import roleBidding from './assets/staffdeck/role-avatars/08-招投标专员.png';
+import roleKnowledgeAdmin from './assets/staffdeck/role-avatars/09-知识库管理员.png';
+import roleCustomerSupport from './assets/staffdeck/role-avatars/10-客户支持专员.png';
 
 export type EmployeeProfile = {
   roleKey: string;
@@ -72,6 +83,17 @@ export const EMPLOYEE_AVATAR_PRESETS: EmployeeAvatarPreset[] = [
   { key: 'procurement-check', label: '采购员工', text: '采', tone: 'forest' },
   { key: 'project-board', label: '项目管理员工', text: '项', tone: 'charcoal' },
   { key: 'data-insight', label: '数据分析员工', text: '数', tone: 'navy' },
+  // itc 二次开发：新设计 3D 角色头像（追加可选预设）
+  { key: 'role-task-coordinator', label: '任务协调员', text: '协', tone: 'cobalt' },
+  { key: 'role-market-insight', label: '市场洞察助手', text: '市', tone: 'coral' },
+  { key: 'role-strategy-analyst', label: '战略分析师', text: '略', tone: 'violet' },
+  { key: 'role-planning-engineer', label: '企划工程师', text: '企', tone: 'blue' },
+  { key: 'role-planning-qa', label: '企划质检官', text: '质', tone: 'violet' },
+  { key: 'role-data-analyst', label: '数据分析助手', text: '数', tone: 'navy' },
+  { key: 'role-product-manager', label: '产品经理', text: '产', tone: 'forest' },
+  { key: 'role-bidding', label: '招投标专员', text: '招', tone: 'gold' },
+  { key: 'role-knowledge-admin', label: '知识库管理员', text: '知', tone: 'olive' },
+  { key: 'role-customer-support', label: '客户支持专员', text: '客', tone: 'teal' },
 ];
 
 export const DEFAULT_AVATAR_PRESET = 'service-orbit';
@@ -89,6 +111,17 @@ const PRESET_AVATAR_IMAGES: Record<string, string> = {
   'project-board': avatarProject,
   'data-insight': avatarData,
   overall: avatarOverall,
+  // itc 二次开发：新设计 3D 角色头像
+  'role-task-coordinator': roleCoordinator,
+  'role-market-insight': roleMarketInsight,
+  'role-strategy-analyst': roleStrategyAnalyst,
+  'role-planning-engineer': rolePlanningEngineer,
+  'role-planning-qa': rolePlanningQa,
+  'role-data-analyst': roleDataAnalyst,
+  'role-product-manager': roleProductManager,
+  'role-bidding': roleBidding,
+  'role-knowledge-admin': roleKnowledgeAdmin,
+  'role-customer-support': roleCustomerSupport,
 };
 
 type AvatarSource = Pick<EmployeeProfile, 'avatarKind' | 'avatarImage' | 'avatarPreset'>;

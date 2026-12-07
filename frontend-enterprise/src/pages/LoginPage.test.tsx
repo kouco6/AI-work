@@ -40,15 +40,16 @@ function renderLogin(onLogin = vi.fn()) {
   return onLogin;
 }
 
-async function showFormAndEnterCredentials(
+async function enterCredentials(
   user: ReturnType<typeof userEvent.setup>,
   username = 'admin',
   password = 'secret',
 ) {
-  await user.click(screen.getByRole('button', { name: '登录' }));
   await user.type(screen.getByLabelText('账号'), username);
   await user.type(screen.getByLabelText('密码'), password);
 }
+
+const SUBMIT = { name: '登录工作台' } as const;
 
 afterEach(() => {
   cleanup();
@@ -57,16 +58,10 @@ afterEach(() => {
 });
 
 describe('LoginPage', () => {
-  it('shows the landing hero before revealing credentials', async () => {
-    const user = userEvent.setup();
+  // itc 二次开发：登录页按新 UI 设计重做（左办公室主视觉 + 右登录卡），不再有"点登录展开表单"两步
+  it('renders the branded login card with credential fields', () => {
     renderLogin();
-
-    expect(screen.getByText('我们来做什么？')).toBeTruthy();
-    // 产品预览图已按 itc 品牌化移除（避免残留 系统 界面），故不再断言图片。
-    expect(screen.queryByLabelText('账号')).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: '登录' }));
-
+    expect(screen.getByText('账号登录')).toBeTruthy();
     expect(screen.getByLabelText('账号')).toBeTruthy();
     expect(screen.getByLabelText('密码')).toBeTruthy();
   });
@@ -74,7 +69,6 @@ describe('LoginPage', () => {
   it('toggles the password between hidden and visible text', async () => {
     const user = userEvent.setup();
     renderLogin();
-    await user.click(screen.getByRole('button', { name: '登录' }));
     const password = screen.getByLabelText('密码');
 
     expect(password.getAttribute('type')).toBe('password');
@@ -90,8 +84,8 @@ describe('LoginPage', () => {
     vi.stubGlobal('fetch', fetchMock);
     renderLogin();
 
-    await showFormAndEnterCredentials(user, '  admin  ', '  secret  ');
-    await user.click(screen.getByRole('button', { name: '登录' }));
+    await enterCredentials(user, '  admin  ', '  secret  ');
+    await user.click(screen.getByRole('button', SUBMIT));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(fetchMock).toHaveBeenCalledWith('/api/auth/login', expect.objectContaining({
@@ -109,8 +103,8 @@ describe('LoginPage', () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(session)));
     const onLogin = renderLogin();
 
-    await showFormAndEnterCredentials(user);
-    await user.click(screen.getByRole('button', { name: '登录' }));
+    await enterCredentials(user);
+    await user.click(screen.getByRole('button', SUBMIT));
 
     await waitFor(() => expect(onLogin).toHaveBeenCalledWith(session));
     expect(JSON.parse(window.localStorage.getItem(ENTERPRISE_AUTH_STORAGE_KEY) || 'null'))
