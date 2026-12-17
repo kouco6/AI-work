@@ -16,12 +16,16 @@ from app.db import get_session
 from app.db.models import User
 from app.security.auth import require_current_tenant
 
+from itc_platform.agent_config.router import router as agent_config_router
+from itc_platform.process.router import router as process_router
 from itc_platform.cost import service as cost_service
 from itc_platform.db import itc_tables
 from itc_platform.kpi import service as kpi_service
 from itc_platform.models import ModelPrice
 
 router = APIRouter(prefix="/api/enterprise/itc", tags=["enterprise:itc"])
+router.include_router(agent_config_router)
+router.include_router(process_router)
 
 
 def _ensure_itc_schema() -> None:

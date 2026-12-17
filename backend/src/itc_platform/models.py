@@ -255,3 +255,7 @@ class DeptMember(SQLModel, table=True):
     tenant_id: str = Field(index=True, max_length=64)
     dept_id: int = Field(index=True, foreign_key="itc_depts.id")
     user_id: str = Field(index=True, max_length=64)
+
+
+# 业务流程表：导入即登记进 SQLModel.metadata，随 itc 表一起建出
+from itc_platform.process import models as _process_models  # noqa: E402,F401

@@ -102,6 +102,8 @@ def on_startup() -> None:
         start_harness_recovery_sweeper()
         from app.tools.external_task_worker import start_external_task_worker
         start_external_task_worker()
+        from itc_platform.process.worker import start_process_worker
+        start_process_worker()
         # Internal durable jobs (for example feedback analysis) use the same
         # recovery table even when the externally exposed API is disabled.
         recover_public_jobs()
@@ -125,6 +127,8 @@ def on_shutdown() -> None:
         stop_harness_recovery_sweeper()
         from app.tools.external_task_worker import stop_external_task_worker
         stop_external_task_worker()
+        from itc_platform.process.worker import stop_process_worker
+        stop_process_worker()
         shutdown_async_jobs()
         if settings.harness_v3_enabled or settings.harness_admin_api_enabled:
             from staffdeck_harness.runtime import stop_harness_runtime

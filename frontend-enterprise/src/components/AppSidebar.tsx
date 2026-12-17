@@ -76,6 +76,8 @@ const PRIMARY_NAV: NavItem[] = [
   { route: EnterpriseRoute.Platform, label: '开放广场平台', Icon: IconPlatform },
   { route: EnterpriseRoute.Agents, label: '我的数字员工', Icon: IconAgents },
   { route: EnterpriseRoute.Teams, label: '我的团队', Icon: IconTeams },
+  // itc 二次开发新增：业务流程（独立租户级页面，不再挂在员工能力下）
+  { route: EnterpriseRoute.BusinessProcesses, label: '业务流程', Icon: IconClipboard },
   // itc 二次开发新增：任务台 / 任务管理 / 输出物（照原型 proto PRIMARY_NAV）
   { route: EnterpriseRoute.Tasks, label: '任务台', Icon: IconTask },
   { route: EnterpriseRoute.TaskManagement, label: '任务管理', Icon: IconTask },
@@ -91,6 +93,8 @@ const PROFILE_NAV: NavItem[] = [
 ];
 
 const CAPABILITY_NAV: NavItem[] = [
+  // itc 二次开发新增：AI配置（自然语言配置技能/工具/SOP）
+  { route: EnterpriseRoute.AgentConfig, label: 'AI配置', Icon: IconChatBubble },
   { route: EnterpriseRoute.Knowledge, label: '知识库', Icon: IconFolder },
   { route: EnterpriseRoute.GeneralSkills, label: '技能', Icon: IconMagicWand },
   { route: EnterpriseRoute.Skills, label: 'SOP', Icon: IconClipboard },

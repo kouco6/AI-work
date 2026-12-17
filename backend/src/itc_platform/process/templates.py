@@ -1,0 +1,193 @@
+"""内置业务流程模板。"""
+
+from __future__ import annotations
+
+
+def _end(node_id: str = "n_end", name: str = "结束") -> dict:
+    return {"node_id": node_id, "type": "end", "name": name}
+
+
+BUILTIN_TEMPLATES: list[dict] = [
+    {
+        "key": "dev_process",
+        "name": "开发流程",
+        "category": "研发",
+        "description": "需求 → 开发 → 测试审批 → 发布，测试不通过退回开发",
+        "definition": {
+            "process_id": "dev_process",
+            "name": "开发流程",
+            "description": "需求 → 开发 → 测试审批 → 发布",
+            "category": "研发",
+            "start_form": [
+                {"key": "title", "label": "需求标题", "type": "text", "required": True},
+                {"key": "detail", "label": "需求说明", "type": "textarea", "required": True},
+                {
+                    "key": "priority",
+                    "label": "优先级",
+                    "type": "select",
+                    "required": True,
+                    "options": ["P0", "P1", "P2"],
+                },
+            ],
+            "nodes": [
+                {
+                    "node_id": "n_requirement",
+                    "type": "human",
+                    "name": "需求整理",
+                    "instruction": "梳理并确认需求范围与验收标准",
+                    "assignee": {"type": "role", "ref": "member", "mode": "any"},
+                    "form": [{"key": "requirement_doc", "label": "需求文档", "type": "textarea", "required": True}],
+                    "artifacts": [{"key": "requirement_doc", "name": "需求文档", "required": True, "kind": "text"}],
+                    "checks": [{"key": "requirement_confirmed", "label": "需求已确认", "required": True}],
+                    "admission": {"require_artifacts": True, "require_checks": True, "require_approval": False},
+                },
+                {
+                    "node_id": "n_develop",
+                    "type": "human",
+                    "name": "开发实现",
+                    "instruction": "按需求完成开发并提交代码链接",
+                    "assignee": {"type": "role", "ref": "member", "mode": "any"},
+                    "form": [{"key": "code_link", "label": "代码链接", "type": "text", "required": True}],
+                    "artifacts": [{"key": "code_link", "name": "代码链接", "required": True, "kind": "link"}],
+                    "checks": [{"key": "dev_done", "label": "开发自测完成", "required": True}],
+                    "admission": {"require_artifacts": True, "require_checks": True, "require_approval": False},
+                },
+                {
+                    "node_id": "n_test",
+                    "type": "approval",
+                    "name": "测试审批",
+                    "instruction": "验证功能并决定是否允许发布",
+                    "assignee": {"type": "role", "ref": "admin", "mode": "any"},
+                    "form": [{"key": "test_report", "label": "测试报告", "type": "textarea", "required": True}],
+                    "artifacts": [{"key": "test_report", "name": "测试报告", "required": True, "kind": "text"}],
+                    "checks": [{"key": "test_passed", "label": "测试通过", "required": True}],
+                    "admission": {"require_artifacts": True, "require_checks": True, "require_approval": True},
+                    "reject_to": "n_develop",
+                },
+                {
+                    "node_id": "n_release",
+                    "type": "human",
+                    "name": "发布上线",
+                    "instruction": "执行发布并确认上线结果",
+                    "assignee": {"type": "role", "ref": "member", "mode": "any"},
+                    "checks": [{"key": "release_done", "label": "发布完成", "required": True}],
+                    "admission": {"require_artifacts": True, "require_checks": True, "require_approval": False},
+                },
+                _end(),
+            ],
+            "edges": [
+                {"source": "n_requirement", "target": "n_develop", "priority": 0},
+                {"source": "n_develop", "target": "n_test", "priority": 0},
+                {"source": "n_test", "target": "n_release", "priority": 0},
+                {"source": "n_release", "target": "n_end", "priority": 0},
+            ],
+            "start_node_id": "n_requirement",
+        },
+    },
+    {
+        "key": "approval_process",
+        "name": "通用审批流",
+        "category": "审批",
+        "description": "提交申请 → 管理员审批 → 完成，驳回退回申请人",
+        "definition": {
+            "process_id": "approval_process",
+            "name": "通用审批流",
+            "description": "提交申请 → 管理员审批 → 完成",
+            "category": "审批",
+            "start_form": [
+                {"key": "title", "label": "申请标题", "type": "text", "required": True},
+                {"key": "reason", "label": "申请事由", "type": "textarea", "required": True},
+            ],
+            "nodes": [
+                {
+                    "node_id": "n_submit",
+                    "type": "human",
+                    "name": "提交申请",
+                    "instruction": "补充申请材料",
+                    "assignee": {"type": "role", "ref": "member", "mode": "any"},
+                    "form": [{"key": "attachment_note", "label": "补充说明", "type": "textarea", "required": False}],
+                    "checks": [{"key": "submitted", "label": "材料已提交", "required": True}],
+                    "admission": {"require_artifacts": False, "require_checks": True, "require_approval": False},
+                },
+                {
+                    "node_id": "n_approve",
+                    "type": "approval",
+                    "name": "管理员审批",
+                    "instruction": "审批申请并给出意见",
+                    "assignee": {"type": "role", "ref": "admin", "mode": "any"},
+                    "form": [{"key": "comment", "label": "审批意见", "type": "textarea", "required": False}],
+                    "checks": [{"key": "checked", "label": "已核实", "required": True}],
+                    "admission": {"require_artifacts": False, "require_checks": True, "require_approval": True},
+                    "reject_to": "n_submit",
+                },
+                _end(),
+            ],
+            "edges": [
+                {"source": "n_submit", "target": "n_approve", "priority": 0},
+                {"source": "n_approve", "target": "n_end", "priority": 0},
+            ],
+            "start_node_id": "n_submit",
+        },
+    },
+    {
+        "key": "service_process",
+        "name": "客服处理流",
+        "category": "客服",
+        "description": "受理问题 → 处理跟进 → 回访关闭",
+        "definition": {
+            "process_id": "service_process",
+            "name": "客服处理流",
+            "description": "受理问题 → 处理跟进 → 回访关闭",
+            "category": "客服",
+            "start_form": [
+                {"key": "customer", "label": "客户名称", "type": "text", "required": True},
+                {"key": "issue", "label": "问题描述", "type": "textarea", "required": True},
+                {
+                    "key": "level",
+                    "label": "紧急程度",
+                    "type": "select",
+                    "required": True,
+                    "options": ["普通", "紧急"],
+                },
+            ],
+            "nodes": [
+                {
+                    "node_id": "n_intake",
+                    "type": "human",
+                    "name": "问题受理",
+                    "instruction": "确认问题现象与客户诉求",
+                    "assignee": {"type": "role", "ref": "member", "mode": "any"},
+                    "form": [{"key": "confirm", "label": "确认记录", "type": "textarea", "required": True}],
+                    "checks": [{"key": "accepted", "label": "已受理", "required": True}],
+                    "admission": {"require_artifacts": False, "require_checks": True, "require_approval": False},
+                },
+                {
+                    "node_id": "n_handle",
+                    "type": "human",
+                    "name": "处理跟进",
+                    "instruction": "定位并解决问题",
+                    "assignee": {"type": "role", "ref": "member", "mode": "any"},
+                    "form": [{"key": "solution", "label": "处理方案", "type": "textarea", "required": True}],
+                    "checks": [{"key": "resolved", "label": "问题已解决", "required": True}],
+                    "admission": {"require_artifacts": False, "require_checks": True, "require_approval": False},
+                },
+                {
+                    "node_id": "n_close",
+                    "type": "human",
+                    "name": "回访关闭",
+                    "instruction": "回访客户并关闭工单",
+                    "assignee": {"type": "role", "ref": "member", "mode": "any"},
+                    "checks": [{"key": "closed", "label": "已回访关闭", "required": True}],
+                    "admission": {"require_artifacts": False, "require_checks": True, "require_approval": False},
+                },
+                _end(),
+            ],
+            "edges": [
+                {"source": "n_intake", "target": "n_handle", "priority": 0},
+                {"source": "n_handle", "target": "n_close", "priority": 0},
+                {"source": "n_close", "target": "n_end", "priority": 0},
+            ],
+            "start_node_id": "n_intake",
+        },
+    },
+]

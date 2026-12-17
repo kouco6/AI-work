@@ -3,6 +3,10 @@ export enum EnterpriseRoute {
   Chat = '/workspace/chat',
   /** itc 工作台首页（FR-101~108，二次开发新增） */
   Home = '/enterprise/home',
+  /** itc AI配置（自然语言配置技能/工具/SOP，二次开发新增） */
+  AgentConfig = '/enterprise/agent-config',
+  /** itc 业务流程（配置/画布/流程中心，二次开发新增） */
+  BusinessProcesses = '/enterprise/business-processes',
   /** itc 成本与 KPI 看板（FR-151~155，二次开发新增） */
   Cost = '/enterprise/cost',
   /** itc 任务台（FR-196，二次开发新增） */

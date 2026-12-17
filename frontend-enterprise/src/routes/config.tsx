@@ -43,6 +43,8 @@ import ToolsPage, {
   ToolNewPage,
   ToolTestPage,
 } from '../pages/ToolsPage';
+import AgentConfigPage from '../pages/AgentConfigPage';
+import BusinessProcessPage from '../pages/BusinessProcessPage';
 import WorkbenchHomePage from '../pages/WorkbenchHomePage';
 import TaskConsolePage from '../pages/TaskConsolePage';
 import TaskManagementPage from '../pages/TaskManagementPage';
@@ -76,6 +78,16 @@ export function buildAppRoutes({
     {
       path: '/enterprise/home',
       element: <WorkbenchHomePage currentUser={user} isAdmin={isAdmin} onLogout={onLogout} />,
+    },
+    // itc AI配置（自然语言配置技能/工具/SOP，二次开发整页新增）
+    {
+      path: '/enterprise/agent-config',
+      element: <AgentConfigPage currentUser={user} isAdmin={isAdmin} onLogout={onLogout} />,
+    },
+    // itc 业务流程（流程库/画布/流程中心/待办/通知/统计，二次开发整页新增）
+    {
+      path: '/enterprise/business-processes',
+      element: <BusinessProcessPage currentUser={user} isAdmin={isAdmin} onLogout={onLogout} />,
     },
     // 注：成本/KPI、配额、数据源已并入「管理后台」二级 tab（/admin），不再单独占路由。
     // itc 任务台（FR-196，二次开发整页新增）
