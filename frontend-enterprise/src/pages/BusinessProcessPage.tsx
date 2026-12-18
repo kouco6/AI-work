@@ -119,6 +119,16 @@ type InstanceItem = {
   ended_at?: string;
 };
 
+type FileArtifactValue = {
+  key: string;
+  name: string;
+  file_name: string;
+  kind: 'file';
+  storage_path: string;
+  size: number;
+  content_type: string;
+};
+
 type TaskItem = {
   id: string;
   instance_id: string;
@@ -412,6 +422,8 @@ export default function BusinessProcessPage({ currentUser, isAdmin, onLogout }: 
   const [taskFormValues, setTaskFormValues] = useState<Record<string, string>>({});
   const [taskChecks, setTaskChecks] = useState<Record<string, boolean>>({});
   const [taskArtifacts, setTaskArtifacts] = useState<Record<string, string>>({});
+  const [taskFileArtifacts, setTaskFileArtifacts] = useState<Record<string, FileArtifactValue>>({});
+  const [taskUploadingKey, setTaskUploadingKey] = useState<string | null>(null);
   const [taskComment, setTaskComment] = useState('');
   const [transferUserId, setTransferUserId] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
@@ -1083,13 +1095,48 @@ export default function BusinessProcessPage({ currentUser, isAdmin, onLogout }: 
     });
     setTaskChecks(checks);
     const artifacts: Record<string, string> = {};
+    const fileArtifacts: Record<string, FileArtifactValue> = {};
     const existing = new Map((task.artifacts || []).map((item) => [text(item.key), item]));
     (task.artifacts_spec || []).forEach((spec) => {
       const item = existing.get(spec.key);
+      if (spec.kind === 'file' && item?.storage_path) {
+        fileArtifacts[spec.key] = {
+          key: spec.key,
+          name: text(item.name) || spec.name || spec.key,
+          file_name: text(item.file_name) || text(item.name) || spec.name || spec.key,
+          kind: 'file',
+          storage_path: text(item.storage_path),
+          size: Number(item.size) || 0,
+          content_type: text(item.content_type),
+        };
+      }
       artifacts[spec.key] = text(item?.content || item?.url || '');
     });
     setTaskArtifacts(artifacts);
+    setTaskFileArtifacts(fileArtifacts);
+    setTaskUploadingKey(null);
     setTaskComment('');
+  }
+
+  async function uploadTaskArtifact(specKey: string, file: File) {
+    if (!activeTask) return;
+    setTaskUploadingKey(specKey);
+    setError(null);
+    try {
+      const form = new FormData();
+      form.append('spec_key', specKey);
+      form.append('file', file);
+      const meta = await api.postForm<FileArtifactValue>(
+        `/api/enterprise/itc/business-processes/tasks/${activeTask.id}/artifacts/upload?tenant_id=${TENANT_ID}`,
+        form,
+      );
+      setTaskFileArtifacts((prev) => ({ ...prev, [specKey]: meta }));
+      setNotice(`已上传：${meta.file_name}`);
+    } catch (err) {
+      setError(errorText(err, '上传失败'));
+    } finally {
+      setTaskUploadingKey(null);
+    }
   }
 
   async function openTask(taskId: string) {
@@ -1136,6 +1183,19 @@ export default function BusinessProcessPage({ currentUser, isAdmin, onLogout }: 
       });
       const artifacts = (activeTask.artifacts_spec || [])
         .map((spec) => {
+          if (spec.kind === 'file') {
+            const uploaded = taskFileArtifacts[spec.key];
+            if (!uploaded?.storage_path) return null;
+            return {
+              key: spec.key,
+              name: spec.name || spec.key,
+              file_name: uploaded.file_name,
+              kind: 'file',
+              storage_path: uploaded.storage_path,
+              size: uploaded.size,
+              content_type: uploaded.content_type,
+            };
+          }
           const value = taskArtifacts[spec.key] || '';
           if (!value.trim()) return null;
           return spec.kind === 'link'
@@ -2851,13 +2911,36 @@ export default function BusinessProcessPage({ currentUser, isAdmin, onLogout }: 
                 ))}
                 {(activeTask.artifacts_spec || []).map((spec) => (
                   <label key={spec.key} className="flex flex-col gap-[3px] text-[12px] text-[#464c5e]">
-                    {`产出物：${spec.name || spec.key}${spec.required !== false ? ' *' : ''}${spec.kind === 'link' ? '（链接）' : ''}`}
-                    <textarea
-                      value={taskArtifacts[spec.key] || ''}
-                      onChange={(event) => setTaskArtifacts({ ...taskArtifacts, [spec.key]: event.target.value })}
-                      rows={2}
-                      className="rounded-[10px] border-[0.5px] border-[#e3e7f1] bg-[#fafbfc] px-[8px] py-[5px] text-[12px]"
-                    />
+                    {`产出物：${spec.name || spec.key}${spec.required !== false ? ' *' : ''}${spec.kind === 'link' ? '（链接）' : spec.kind === 'file' ? '（文件）' : ''}`}
+                    {spec.kind === 'file' ? (
+                      <>
+                        <input
+                          type="file"
+                          disabled={actionBusy || taskUploadingKey === spec.key}
+                          onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            if (file) void uploadTaskArtifact(spec.key, file);
+                            event.target.value = '';
+                          }}
+                          className="text-[11px]"
+                        />
+                        {taskUploadingKey === spec.key && (
+                          <span className="text-[11px] text-[#757f9c]">上传中…</span>
+                        )}
+                        {taskFileArtifacts[spec.key] && taskUploadingKey !== spec.key && (
+                          <span className="text-[11px] text-[#3c8c3c]">
+                            {`已上传：${taskFileArtifacts[spec.key].file_name}（${(taskFileArtifacts[spec.key].size / 1024).toFixed(1)} KB）`}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <textarea
+                        value={taskArtifacts[spec.key] || ''}
+                        onChange={(event) => setTaskArtifacts({ ...taskArtifacts, [spec.key]: event.target.value })}
+                        rows={2}
+                        className="rounded-[10px] border-[0.5px] border-[#e3e7f1] bg-[#fafbfc] px-[8px] py-[5px] text-[12px]"
+                      />
+                    )}
                   </label>
                 ))}
                 {(activeTask.checks_spec || []).length > 0 && (
@@ -2889,7 +2972,7 @@ export default function BusinessProcessPage({ currentUser, isAdmin, onLogout }: 
                     <>
                       <button
                         type="button"
-                        disabled={actionBusy}
+                        disabled={actionBusy || Boolean(taskUploadingKey)}
                         onClick={() => void submitActiveTask('approve')}
                         className="h-[32px] rounded-[10px] bg-[#18181a] px-[14px] text-[12px] text-white disabled:opacity-40"
                       >
@@ -2897,7 +2980,7 @@ export default function BusinessProcessPage({ currentUser, isAdmin, onLogout }: 
                       </button>
                       <button
                         type="button"
-                        disabled={actionBusy}
+                        disabled={actionBusy || Boolean(taskUploadingKey)}
                         onClick={() => void submitActiveTask('reject')}
                         className="h-[32px] rounded-[10px] border-[0.5px] border-[#f5d0d0] bg-white px-[14px] text-[12px] text-[#d20b0b] disabled:opacity-40"
                       >
@@ -2907,7 +2990,7 @@ export default function BusinessProcessPage({ currentUser, isAdmin, onLogout }: 
                   ) : (
                     <button
                       type="button"
-                      disabled={actionBusy}
+                      disabled={actionBusy || Boolean(taskUploadingKey)}
                       onClick={() => void submitActiveTask('submit')}
                       className="h-[32px] rounded-[10px] bg-[#18181a] px-[14px] text-[12px] text-white disabled:opacity-40"
                     >

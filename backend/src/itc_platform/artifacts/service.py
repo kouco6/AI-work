@@ -10,7 +10,11 @@
 
 from __future__ import annotations
 
+import os
+import re
+import uuid
 from datetime import datetime, timezone
+from pathlib import Path, PurePath
 from typing import Any, Optional
 
 from sqlalchemy import Engine
@@ -24,6 +28,65 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def artifact_storage_root() -> Path:
+    """产出物平台存储根目录；测试可用 ``ITC_STORAGE_ROOT`` 指向临时目录。"""
+    from app import paths
+
+    override = os.environ.get("ITC_STORAGE_ROOT", "").strip()
+    base = Path(override).expanduser() if override else paths.user_data_dir() / "itc"
+    base = base.resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def resolve_artifact_path(storage_path: str) -> Path:
+    root = artifact_storage_root()
+    rel = str(storage_path or "").replace("\\", "/").lstrip("/")
+    if not rel:
+        raise ValueError("产出物没有存储文件")
+    candidate = (root / rel).resolve()
+    if candidate != root and root not in candidate.parents:
+        raise ValueError("非法的产出物存储路径")
+    return candidate
+
+
+def safe_artifact_filename(name: str, fallback: str = "file") -> str:
+    base = PurePath(str(name or fallback)).name.strip()
+    base = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", base).strip(". ")
+    return base[:120] or fallback
+
+
+def store_artifact_bytes(
+    *,
+    tenant_id: str,
+    category: str,
+    filename: str,
+    data: bytes,
+    unique: bool = True,
+) -> tuple[str, int]:
+    """写入产出物文件并返回 ``(storage_path, size)``；storage_path 相对存储根目录。"""
+    now = _now()
+    safe = safe_artifact_filename(filename)
+    if unique:
+        stem, dot, ext = safe.rpartition(".")
+        token = uuid.uuid4().hex[:8]
+        safe = f"{stem[:80]}-{token}{dot}{ext}" if dot else f"{safe}-{token}"
+    rel_dir = "/".join(
+        part for part in (
+            "artifacts",
+            f"{now.year:04d}",
+            f"{now.month:02d}",
+            str(category or "other").strip("/"),
+        )
+        if part
+    )
+    storage_path = f"{rel_dir}/{safe}"
+    target = resolve_artifact_path(storage_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return storage_path, len(data)
+
+
 def _to_dict(a: ItcArtifact) -> dict[str, Any]:
     return {
         "id": str(a.id),
@@ -33,6 +96,7 @@ def _to_dict(a: ItcArtifact) -> dict[str, Any]:
         "agentName": a.agent_name,
         "producedBy": a.produced_by,
         "source": a.source,
+        "taskId": a.task_id or "",
         "version": f"V{a.version}.0",
         "size": a.size,
         "visibility": a.visibility,
@@ -176,3 +240,25 @@ def delete_artifact(*, tenant_id: str, artifact_id: int, engine: Optional[Engine
         s.delete(a)
         s.commit()
         return 1
+
+
+def get_artifact_for_download(
+    *, tenant_id: str, artifact_id: int, user_id: Optional[str], is_admin: bool,
+    engine: Optional[Engine] = None,
+) -> tuple[Path, str] | None:
+    """返回可下载产出物的 (本地文件路径, 下载文件名)；无权限/无文件返回 None。"""
+    eng = engine or get_engine()
+    ensure_itc_schema(eng)
+    with Session(eng) as s:
+        a = s.get(ItcArtifact, artifact_id)
+        if a is None or a.tenant_id != tenant_id:
+            return None
+        if not _can_view(a, user_id, is_admin):
+            return None
+        if not a.storage_path:
+            return None
+        path = resolve_artifact_path(a.storage_path)
+        if not path.is_file():
+            return None
+        return path, a.name or path.name
+

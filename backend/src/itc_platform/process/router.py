@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import Session, select
 
@@ -565,6 +565,9 @@ def get_instance(
     if row is None or row.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="流程实例不存在")
     detail = svc.instance_detail(db, instance_id)
+    from itc_platform.process.packaging import latest_package
+
+    package = latest_package(db, row)
     return {
         "instance": _instance_dict(db, row),
         "definition": (
@@ -572,6 +575,44 @@ def get_instance(
         ),
         "tasks": [_task_dict(db, task) for task in detail["tasks"]],
         "events": [_event_dict(event) for event in detail["events"]],
+        "package": (
+            {
+                "id": str(package.id),
+                "name": package.name,
+                "version": package.version,
+                "size": package.size,
+                "created_at": package.created_at.isoformat() if package.created_at else None,
+            }
+            if package
+            else None
+        ),
+    }
+
+
+@router.post("/instances/{instance_id}/package")
+def repackage_instance(
+    instance_id: str,
+    tenant_id: str = Query(...),
+    current_user: User = Depends(require_current_tenant),
+    db: Session = Depends(get_session),
+) -> dict[str, Any]:
+    row = db.get(BPInstance, instance_id)
+    if row is None or row.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="流程实例不存在")
+    if row.status != "completed":
+        raise HTTPException(status_code=400, detail="流程尚未完成，无法生成成果包")
+    from itc_platform.process.packaging import package_instance
+
+    artifact = package_instance(db, row, actor_id=current_user.id)
+    db.commit()
+    return {
+        "id": str(artifact.id),
+        "name": artifact.name,
+        "version": artifact.version,
+        "size": artifact.size,
+        "storage_path": artifact.storage_path,
+        "source": artifact.source,
+        "task_id": artifact.task_id or "",
     }
 
 
@@ -658,6 +699,57 @@ def get_task(
     if task is None or task.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="任务不存在")
     return _task_dict(db, task)
+
+
+MAX_ARTIFACT_UPLOAD_BYTES = 50 * 1024 * 1024
+
+
+@router.post("/tasks/{task_id}/artifacts/upload")
+async def upload_task_artifact(
+    task_id: str,
+    tenant_id: str = Query(...),
+    spec_key: str = Form(...),
+    file: UploadFile = File(...),
+    current_user: User = Depends(require_current_tenant),
+    db: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """阶段产出物（文件类）真实上传；返回可写入任务 artifacts 的元数据。"""
+    task = db.get(BPTask, task_id)
+    if task is None or task.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if task.status in {"completed", "skipped", "cancelled"}:
+        raise HTTPException(status_code=400, detail="任务已结束，无法上传产出物")
+    if not svc._user_can_act(db, task, current_user, current_user.id):
+        raise HTTPException(status_code=403, detail="无权上传该阶段的产出物")
+    spec = next(
+        (item for item in (task.artifacts_spec_json or []) if str(item.get("key") or "") == spec_key),
+        None,
+    )
+    if spec is None:
+        raise HTTPException(status_code=404, detail="产出物定义不存在")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="文件为空")
+    if len(data) > MAX_ARTIFACT_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="文件超过 50 MB 上限")
+    from itc_platform.artifacts.service import store_artifact_bytes
+
+    filename = file.filename or str(spec.get("name") or spec_key)
+    storage_path, size = store_artifact_bytes(
+        tenant_id=tenant_id,
+        category=f"process/{task.instance_id}/{task.id}",
+        filename=filename,
+        data=data,
+    )
+    return {
+        "key": spec_key,
+        "name": str(spec.get("name") or spec_key),
+        "file_name": filename,
+        "kind": "file",
+        "storage_path": storage_path,
+        "size": size,
+        "content_type": file.content_type or "",
+    }
 
 
 @router.post("/tasks/{task_id}/claim")

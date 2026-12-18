@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import zipfile
 from datetime import timedelta
 
 import pytest
@@ -11,16 +12,27 @@ import app.db.models  # noqa: F401
 import itc_platform.models  # noqa: F401
 from app.db.models import Tenant, User
 from itc_platform.agent_config.engine import AgentConfigEngine
+from itc_platform.artifacts.service import (
+    get_artifact_for_download,
+    list_artifacts,
+    resolve_artifact_path,
+    store_artifact_bytes,
+)
 from itc_platform.agent_config.kinds.business_process import build_business_process_draft
 from itc_platform.agent_config.schemas import AgentConfigTurnRequest, DraftItem
 from itc_platform.process import engine as svc
+from itc_platform.models import ItcArtifact
 from itc_platform.process.models import (
+    BPArtifact,
+    BPDefinition,
+    BPEvent,
     BPInstance,
     BPNotification,
     BPTask,
     BPTaskParticipant,
     BPTrigger,
 )
+from itc_platform.process.packaging import package_instance
 from itc_platform.process.schema import ProcessDefinition
 from itc_platform.process.templates import BUILTIN_TEMPLATES
 
@@ -36,7 +48,8 @@ def _engine():
 
 
 @pytest.fixture()
-def db():
+def db(tmp_path, monkeypatch):
+    monkeypatch.setenv("ITC_STORAGE_ROOT", str(tmp_path / "itc-storage"))
     engine = _engine()
     with Session(engine) as session:
         session.add(Tenant(id="t1", name="T1"))
@@ -501,3 +514,296 @@ def test_process_assistant_engine_keeps_draft_and_filters_other_kinds() -> None:
         allowed_kinds={"business_process"},
     )
     assert any("已存在同标识流程" in warning for warning in create_result.warnings)
+
+
+def test_completed_instance_packages_outputs_into_artifact_library(db) -> None:
+    session, admin, m1, m2 = db
+    storage_path, _size = store_artifact_bytes(
+        tenant_id="t1",
+        category="process/demo",
+        filename="方案.pdf",
+        data=b"PDF-BYTES",
+    )
+    definition = {
+        "process_id": "pkg_demo",
+        "name": "交付流程",
+        "nodes": [
+            _node(
+                "s1",
+                "方案提交",
+                artifacts=[
+                    {"key": "doc", "name": "方案文档", "required": True, "kind": "text"},
+                    {"key": "spec", "name": "方案文件", "required": True, "kind": "file"},
+                    {"key": "ref", "name": "参考资料", "required": False, "kind": "link"},
+                ],
+                admission={
+                    "require_artifacts": True,
+                    "require_checks": False,
+                    "require_approval": False,
+                },
+            ),
+            {"node_id": "end", "type": "end", "name": "结束"},
+        ],
+        "edges": [{"source": "s1", "target": "end"}],
+    }
+    _publish(session, admin, definition)
+    instance = svc.start_instance(
+        session,
+        tenant_id="t1",
+        user_id=admin.id,
+        definition_key="pkg_demo",
+        title="客户A交付",
+    )
+    task = _todo(session, m1, "s1")
+    svc.submit_task(
+        session,
+        task_id=task.id,
+        user=m1,
+        user_id=m1.id,
+        submission={"summary": "完成"},
+        artifacts=[
+            {"key": "doc", "name": "方案文档", "content": "方案正文"},
+            {
+                "key": "spec",
+                "name": "方案文件",
+                "file_name": "方案.pdf",
+                "kind": "file",
+                "storage_path": storage_path,
+                "size": 9,
+            },
+            {
+                "key": "ref",
+                "name": "参考资料",
+                "url": "https://example.com/r",
+                "kind": "link",
+            },
+        ],
+    )
+    session.refresh(instance)
+    assert instance.status == "completed"
+
+    packages = session.exec(
+        select(ItcArtifact).where(
+            ItcArtifact.source == "流程",
+            ItcArtifact.task_id == instance.id,
+        )
+    ).all()
+    assert len(packages) == 1
+    pkg = packages[0]
+    assert pkg.name == "客户A交付-流程成果包.zip"
+    assert pkg.file_type == "ZIP"
+    assert pkg.produced_by == admin.id
+    assert pkg.version == 1
+    assert pkg.parent_id is None
+    assert pkg.visibility == "user"
+    assert admin.id in (pkg.shared_with or [])
+    assert m1.id in (pkg.shared_with or [])
+    assert m2.id not in (pkg.shared_with or [])
+    assert pkg.size > 0
+
+    package_path = resolve_artifact_path(pkg.storage_path)
+    assert package_path.is_file()
+    with zipfile.ZipFile(package_path) as archive:
+        names = archive.namelist()
+        assert "成果包清单.md" in names
+        assert any(name.endswith("阶段记录.md") for name in names)
+        assert any(name.endswith("方案文档.md") for name in names)
+        assert any(name.endswith("方案.pdf") for name in names)
+        assert any(name.endswith("链接清单.md") for name in names)
+        manifest = archive.read("成果包清单.md").decode("utf-8")
+        assert "客户A交付" in manifest
+        assert "交付流程" in manifest
+        pdf_member = next(name for name in names if name.endswith("方案.pdf"))
+        assert archive.read(pdf_member) == b"PDF-BYTES"
+
+    bp_artifacts = session.exec(
+        select(BPArtifact).where(BPArtifact.instance_id == instance.id)
+    ).all()
+    assert len(bp_artifacts) == 3
+    assert all(item.itc_artifact_id == pkg.id for item in bp_artifacts)
+
+    engine = session.get_bind()
+    initiator_outputs = list_artifacts(
+        "t1", user_id=admin.id, is_admin=False, view="platform", engine=engine
+    )
+    participant_outputs = list_artifacts(
+        "t1", user_id=m1.id, is_admin=False, view="platform", engine=engine
+    )
+    outsider_outputs = list_artifacts(
+        "t1", user_id=m2.id, is_admin=False, view="platform", engine=engine
+    )
+    admin_outputs = list_artifacts(
+        "t1", user_id=admin.id, is_admin=True, view="platform", engine=engine
+    )
+    assert any(o["id"] == str(pkg.id) and o["taskId"] == instance.id for o in initiator_outputs)
+    assert any(o["id"] == str(pkg.id) for o in participant_outputs)
+    assert not any(o["id"] == str(pkg.id) for o in outsider_outputs)
+    assert any(o["id"] == str(pkg.id) for o in admin_outputs)
+
+    packaged_events = session.exec(
+        select(BPEvent).where(
+            BPEvent.instance_id == instance.id,
+            BPEvent.event_type == "instance_packaged",
+        )
+    ).all()
+    assert len(packaged_events) == 1
+
+    downloadable = get_artifact_for_download(
+        tenant_id="t1", artifact_id=pkg.id, user_id=m1.id, is_admin=False, engine=engine
+    )
+    assert downloadable is not None and downloadable[0].is_file()
+    assert downloadable[1] == pkg.name
+    assert (
+        get_artifact_for_download(
+            tenant_id="t1", artifact_id=pkg.id, user_id=m2.id, is_admin=False, engine=engine
+        )
+        is None
+    )
+
+    second = package_instance(session, instance)
+    session.commit()
+    assert second.id != pkg.id
+    assert second.version == 2
+    assert second.parent_id == pkg.id
+    assert second.name == "客户A交付-流程成果包.zip"
+
+
+def test_file_artifact_requires_real_file_value(db) -> None:
+    session, admin, m1, _ = db
+    definition = {
+        "process_id": "file_demo",
+        "name": "文件产出流程",
+        "nodes": [
+            _node(
+                "s1",
+                "上传文件",
+                artifacts=[
+                    {"key": "spec", "name": "方案文件", "required": True, "kind": "file"}
+                ],
+                admission={
+                    "require_artifacts": True,
+                    "require_checks": False,
+                    "require_approval": False,
+                },
+            ),
+            {"node_id": "end", "type": "end", "name": "结束"},
+        ],
+        "edges": [{"source": "s1", "target": "end"}],
+    }
+    _publish(session, admin, definition)
+    instance = svc.start_instance(
+        session, tenant_id="t1", user_id=admin.id, definition_key="file_demo"
+    )
+    task = _todo(session, m1, "s1")
+    with pytest.raises(svc.ProcessError):
+        svc.submit_task(session, task_id=task.id, user=m1, user_id=m1.id)
+    with pytest.raises(svc.ProcessError):
+        svc.submit_task(
+            session,
+            task_id=task.id,
+            user=m1,
+            user_id=m1.id,
+            artifacts=[{"key": "spec", "name": "方案文件", "kind": "file"}],
+        )
+    storage_path, _ = store_artifact_bytes(
+        tenant_id="t1",
+        category="process/upload",
+        filename="设计稿.txt",
+        data=b"hello-file",
+    )
+    svc.submit_task(
+        session,
+        task_id=task.id,
+        user=m1,
+        user_id=m1.id,
+        artifacts=[
+            {
+                "key": "spec",
+                "name": "方案文件",
+                "file_name": "设计稿.txt",
+                "kind": "file",
+                "storage_path": storage_path,
+                "size": 10,
+            }
+        ],
+    )
+    session.refresh(instance)
+    assert instance.status == "completed"
+
+
+def test_upload_task_artifact_endpoint_saves_file(db) -> None:
+    import asyncio
+
+    from itc_platform.process.router import upload_task_artifact
+
+    session, admin, m1, _ = db
+    definition = {
+        "process_id": "upload_demo",
+        "name": "上传流程",
+        "nodes": [
+            _node(
+                "s1",
+                "上传文件",
+                artifacts=[
+                    {"key": "spec", "name": "方案文件", "required": True, "kind": "file"}
+                ],
+                admission={
+                    "require_artifacts": True,
+                    "require_checks": False,
+                    "require_approval": False,
+                },
+            ),
+            {"node_id": "end", "type": "end", "name": "结束"},
+        ],
+        "edges": [{"source": "s1", "target": "end"}],
+    }
+    _publish(session, admin, definition)
+    svc.start_instance(
+        session, tenant_id="t1", user_id=admin.id, definition_key="upload_demo"
+    )
+    task = _todo(session, m1, "s1")
+
+    class _FakeUpload:
+        filename = "设计稿.txt"
+        content_type = "text/plain"
+
+        async def read(self) -> bytes:
+            return b"hello-file"
+
+    result = asyncio.run(
+        upload_task_artifact(
+            task_id=task.id,
+            tenant_id="t1",
+            spec_key="spec",
+            file=_FakeUpload(),  # type: ignore[arg-type]
+            current_user=m1,
+            db=session,
+        )
+    )
+    assert result["key"] == "spec"
+    assert result["name"] == "方案文件"
+    assert result["file_name"] == "设计稿.txt"
+    assert result["kind"] == "file"
+    assert result["size"] == 10
+    stored = resolve_artifact_path(result["storage_path"])
+    assert stored.is_file()
+    assert stored.read_bytes() == b"hello-file"
+
+
+def test_package_instance_requires_completed_instance(db) -> None:
+    session, admin, _, _ = db
+    definition = {
+        "process_id": "not_done",
+        "name": "未完成流程",
+        "nodes": [
+            _node("s1", "步骤"),
+            {"node_id": "end", "type": "end", "name": "结束"},
+        ],
+        "edges": [{"source": "s1", "target": "end"}],
+    }
+    _publish(session, admin, definition)
+    instance = svc.start_instance(
+        session, tenant_id="t1", user_id=admin.id, definition_key="not_done"
+    )
+    with pytest.raises(ValueError):
+        package_instance(session, instance)

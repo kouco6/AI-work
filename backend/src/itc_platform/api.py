@@ -464,6 +464,34 @@ def register_output(
     return {"id": aid}
 
 
+@router.get("/outputs/{artifact_id}/download")
+def download_output(
+    artifact_id: int,
+    tenant_id: str = Query(...),
+    current_user: User = Depends(require_current_tenant),
+):
+    """下载产出物原文件（FR-211/212，按平台 RBAC 校验可见性）。"""
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse
+
+    from app.security.permissions import is_admin_user
+    from itc_platform.artifacts import service as arts
+
+    try:
+        found = arts.get_artifact_for_download(
+            tenant_id=tenant_id,
+            artifact_id=artifact_id,
+            user_id=current_user.id,
+            is_admin=is_admin_user(current_user),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not found:
+        raise HTTPException(status_code=404, detail="产出物文件不存在或无权访问")
+    path, filename = found
+    return FileResponse(path, filename=filename)
+
+
 @router.post("/outputs/{artifact_id}/share")
 def share_output(
     artifact_id: int,

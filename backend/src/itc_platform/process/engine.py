@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -28,6 +29,8 @@ from itc_platform.process.schema import (
     ProcessNode,
     validate_condition,
 )
+
+logger = logging.getLogger(__name__)
 
 TERMINAL_TASK_STATUSES = {"completed", "rejected", "skipped", "cancelled"}
 ACTIVE_TASK_STATUSES = {"pending", "claimed", "running", "waiting_input"}
@@ -915,6 +918,14 @@ def _finalize_if_done(db: Session, instance: BPInstance) -> None:
     _bump_instance(instance)
     db.add(instance)
     _event(db, instance, "instance_completed")
+    try:
+        from itc_platform.process.packaging import package_instance
+
+        with db.begin_nested():
+            package_instance(db, instance)
+    except Exception as exc:  # noqa: BLE001 - 成果包失败不应阻断流程完成
+        logger.exception("流程实例成果包生成失败: %s", instance.id)
+        _event(db, instance, "instance_package_failed", payload={"error": str(exc)[:500]})
     if instance.parent_task_id:
         _complete_parent_subprocess(db, instance)
 
@@ -1008,9 +1019,12 @@ def validate_admission(
                 continue
             key = str(spec.get("key") or "")
             item = by_key.get(key) or existing_by_key.get(key)
-            if not item or item.get("content") in (None, "", []) and not item.get("url"):
-                if item is None or (not item.get("content") and not item.get("url") and not item.get("file_id")):
-                    missing_artifacts.append(spec.get("name") or key)
+            has_value = bool(item) and any(
+                item.get(field) not in (None, "", [])
+                for field in ("content", "url", "storage_path", "file_id")
+            )
+            if not has_value:
+                missing_artifacts.append(spec.get("name") or key)
         if missing_artifacts:
             raise ProcessError(f"缺少必填产出物: {', '.join(str(x) for x in missing_artifacts)}")
     if admission.get("require_checks", True):
