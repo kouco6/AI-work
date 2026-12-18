@@ -29,6 +29,13 @@ from itc_platform.process.schema import (
     ProcessNode,
     validate_condition,
 )
+from itc_platform.process.schedule import (
+    compute_next_run,
+    default_form_values,
+    expand_title_template,
+    missing_required_defaults,
+    validate_schedule_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +232,7 @@ def _sync_triggers(
     *,
     user_id: str | None,
 ) -> None:
+    now = _now()
     for old in db.exec(
         select(BPTrigger).where(
             BPTrigger.definition_id == row.id, BPTrigger.version_id != version.id
@@ -234,19 +242,36 @@ def _sync_triggers(
         db.add(old)
     for index, spec in enumerate(definition.triggers):
         token_hash = None
-        interval = int(spec.config.get("interval_seconds") or 0)
-        next_run_at = _now() + timedelta(seconds=interval) if interval > 0 else None
+        label = spec.name or f"trigger-{index + 1}"
+        next_run_at = None
+        if spec.type == "schedule":
+            try:
+                validate_schedule_config(spec.config)
+            except ValueError as exc:
+                raise ProcessError(f"定时触发「{label}」配置无效: {exc}") from exc
+            if spec.enabled:
+                missing = missing_required_defaults(definition, spec.config)
+                if missing:
+                    raise ProcessError(
+                        f"定时触发「{label}」缺少发起表单必填项默认值: {', '.join(missing)}"
+                    )
+                try:
+                    next_run_at = compute_next_run(dict(spec.config), now=now)
+                except ValueError as exc:
+                    raise ProcessError(f"定时触发「{label}」配置无效: {exc}") from exc
+                if next_run_at is None:
+                    raise ProcessError(f"定时触发「{label}」的执行时间已过，请调整后再发布")
         db.add(
             BPTrigger(
                 tenant_id=row.tenant_id,
                 definition_id=row.id,
                 version_id=version.id,
                 type=spec.type,
-                name=spec.name or f"trigger-{index + 1}",
+                name=label,
                 config_json=dict(spec.config),
                 token_hash=token_hash,
                 enabled=spec.enabled,
-                next_run_at=next_run_at if spec.type == "schedule" else None,
+                next_run_at=next_run_at,
             )
         )
 
@@ -761,7 +786,7 @@ def _create_task(
             )
         )
     if mode == "agent":
-        _enqueue_agent_task(task)
+        _enqueue_agent_task(db, task)
     return task
 
 
@@ -785,14 +810,34 @@ def _ensure_sop_session(
     return session_id
 
 
-def _enqueue_agent_task(task: BPTask) -> None:
+def _enqueue_agent_task(db: Session, task: BPTask) -> None:
+    """事务提交后再派发数字员工任务，避免后台线程读不到尚未落库的任务行。"""
+    task_id = task.id
+    pending = db.info.setdefault("_bp_agent_task_ids", [])
+    if task_id not in pending:
+        pending.append(task_id)
+    if db.info.get("_bp_agent_hook_installed"):
+        return
+    db.info["_bp_agent_hook_installed"] = True
+    from sqlalchemy import event
+
+    @event.listens_for(db, "after_commit")
+    def _dispatch_after_commit(session: Session) -> None:
+        for item in session.info.pop("_bp_agent_task_ids", []):
+            _dispatch_agent_task(item)
+
+    @event.listens_for(db, "after_rollback")
+    def _clear_after_rollback(session: Session) -> None:
+        session.info.pop("_bp_agent_task_ids", None)
+
+
+def _dispatch_agent_task(task_id: str) -> None:
     try:
         from staffdeck_harness.runtime.jobs import enqueue_runtime_job
 
-        enqueue_runtime_job(f"itc-bp-task-{task.id}", _run_agent_task_entry, task.id)
-    except Exception:
-        # 测试或未启动 Harness 时由 worker 兜底处理
-        pass
+        enqueue_runtime_job(f"itc-bp-task-{task_id}", _run_agent_task_entry, task_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("enqueue agent task failed: %s", task_id)
 
 
 def _run_agent_task_entry(task_id: str) -> None:
@@ -1455,9 +1500,10 @@ def my_todo_tasks(db: Session, user: User, limit: int = 100) -> list[BPTask]:
         ):
             todo.append(task)
             continue
-        if task.assignee_type in {"role", "dept"} and task.assignee_ref:
-            if user.id in resolve_assignees(db, user.tenant_id, task.assignee_type, task.assignee_ref):
-                todo.append(task)
+        if task.assignee_type in {"role", "dept"} and task.assignee_ref and (
+            user.id in resolve_assignees(db, user.tenant_id, task.assignee_type, task.assignee_ref)
+        ):
+            todo.append(task)
         elif user.role == "admin":
             todo.append(task)
     todo.sort(key=lambda item: item.created_at, reverse=True)
@@ -1600,6 +1646,105 @@ def process_due_timers(db: Session, *, now: datetime | None = None) -> int:
     return fired
 
 
+def _start_trigger_instance(
+    db: Session,
+    trigger: BPTrigger,
+    *,
+    user_id: str | None,
+    now: datetime,
+) -> BPInstance:
+    config = trigger.config_json or {}
+    return start_instance(
+        db,
+        tenant_id=trigger.tenant_id,
+        user_id=user_id or config.get("user_id"),
+        definition_id=trigger.definition_id,
+        version_id=trigger.version_id,
+        title=expand_title_template(config.get("title"), now=now, config=config),
+        form=default_form_values(config),
+        actor_type="system",
+    )
+
+
+def set_trigger_enabled(
+    db: Session,
+    *,
+    tenant_id: str,
+    trigger_id: str,
+    enabled: bool,
+    now: datetime | None = None,
+) -> BPTrigger:
+    trigger = db.get(BPTrigger, trigger_id)
+    if trigger is None or trigger.tenant_id != tenant_id:
+        raise ProcessError("触发器不存在")
+    current = now or _now()
+    if trigger.type == "schedule":
+        if enabled:
+            config = trigger.config_json or {}
+            try:
+                validate_schedule_config(config)
+            except ValueError as exc:
+                raise ProcessError(f"定时触发配置无效: {exc}") from exc
+            version = db.get(BPVersion, trigger.version_id)
+            if version is None:
+                raise ProcessError("触发所属流程版本不存在")
+            definition = parse_definition(version)
+            missing = missing_required_defaults(definition, config)
+            if missing:
+                raise ProcessError(f"缺少发起表单必填项默认值: {', '.join(missing)}")
+            next_run = compute_next_run(dict(config), now=current)
+            if next_run is None:
+                raise ProcessError("仅一次触发时间已过，请修改触发配置后重新发布")
+            trigger.next_run_at = next_run
+        else:
+            trigger.next_run_at = None
+    trigger.enabled = enabled
+    trigger.updated_at = current
+    db.add(trigger)
+    db.commit()
+    db.refresh(trigger)
+    return trigger
+
+
+def run_trigger_now(
+    db: Session,
+    *,
+    tenant_id: str,
+    trigger_id: str,
+    user_id: str | None,
+    now: datetime | None = None,
+) -> BPInstance:
+    trigger = db.get(BPTrigger, trigger_id)
+    if trigger is None or trigger.tenant_id != tenant_id:
+        raise ProcessError("触发器不存在")
+    current = now or _now()
+    config = trigger.config_json or {}
+    try:
+        instance = start_instance(
+            db,
+            tenant_id=trigger.tenant_id,
+            user_id=user_id,
+            definition_id=trigger.definition_id,
+            version_id=trigger.version_id,
+            title=expand_title_template(config.get("title"), now=current, config=config),
+            form=default_form_values(config),
+            actor_type="user",
+        )
+    except ProcessError as exc:
+        trigger.last_run_at = current
+        trigger.last_status = f"failed: {exc}"[:64]
+        trigger.updated_at = current
+        db.add(trigger)
+        db.commit()
+        raise
+    trigger.last_run_at = current
+    trigger.last_status = "started"
+    trigger.updated_at = current
+    db.add(trigger)
+    db.commit()
+    return instance
+
+
 def process_due_triggers(db: Session, *, now: datetime | None = None) -> int:
     current = now or _now()
     triggers = db.exec(
@@ -1613,26 +1758,21 @@ def process_due_triggers(db: Session, *, now: datetime | None = None) -> int:
     started = 0
     for trigger in triggers:
         config = trigger.config_json or {}
-        interval = int(config.get("interval_seconds") or config.get("interval_minutes", 0) * 60 or 0)
         try:
-            start_instance(
-                db,
-                tenant_id=trigger.tenant_id,
-                user_id=config.get("user_id"),
-                definition_id=trigger.definition_id,
-                version_id=trigger.version_id,
-                title=config.get("title") or None,
-                form=config.get("form") or {},
-                actor_type="system",
-            )
+            _start_trigger_instance(db, trigger, user_id=None, now=current)
             trigger.last_status = "started"
             started += 1
         except Exception as exc:  # noqa: BLE001
-            trigger.last_status = f"failed: {str(exc)[:120]}"
+            trigger.last_status = f"failed: {str(exc)}"[:64]
         trigger.last_run_at = current
-        if interval > 0:
-            trigger.next_run_at = current + timedelta(seconds=interval)
-        else:
+        try:
+            next_run = compute_next_run(dict(config), now=current)
+        except ValueError as exc:
+            next_run = None
+            if not (trigger.last_status or "").startswith("failed"):
+                trigger.last_status = f"failed: {exc}"[:64]
+        trigger.next_run_at = next_run
+        if next_run is None:
             trigger.enabled = False
         trigger.updated_at = current
         db.add(trigger)

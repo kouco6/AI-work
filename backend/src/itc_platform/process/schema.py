@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from itc_platform.process.schedule import validate_schedule_config
+
 FormFieldType = Literal[
     "text", "textarea", "number", "date", "select", "multiselect", "user", "attachment"
 ]
@@ -57,9 +59,16 @@ class ExecutorSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["agent_auto", "sop_session"]
+    selection_mode: Literal["fixed", "auto"] = "fixed"
     agent_id: str = ""
     sop_skill_id: str = ""
     instruction: str = ""
+    strategist_agent_id: str = ""
+    fallback_agent_id: str = ""
+    candidate_agent_ids: list[str] = Field(default_factory=list)
+    candidate_roles: list[str] = Field(default_factory=list)
+    max_subtasks: int = Field(default=5, ge=1, le=5)
+    max_concurrency: int = Field(default=3, ge=1, le=3)
 
 
 class AssigneeSpec(BaseModel):
@@ -88,6 +97,13 @@ class SubprocessSpec(BaseModel):
     output_mapping: dict[str, str] = Field(default_factory=dict)
 
 
+class NodePosition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: float = Field(ge=0)
+    y: float = Field(ge=0)
+
+
 class ProcessNode(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -105,6 +121,7 @@ class ProcessNode(BaseModel):
     subprocess: SubprocessSpec | None = None
     join_policy: Literal["all", "any"] = "all"
     reject_to: str | None = None
+    position: NodePosition | None = None
 
 
 class ProcessEdge(BaseModel):
@@ -124,6 +141,16 @@ class TriggerSpec(BaseModel):
     name: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
     enabled: bool = True
+
+    @model_validator(mode="after")
+    def validate_schedule(self) -> "TriggerSpec":
+        if self.type == "schedule":
+            try:
+                validate_schedule_config(self.config)
+            except ValueError as exc:
+                label = self.name or "未命名定时触发"
+                raise ValueError(f"定时触发「{label}」配置无效: {exc}") from exc
+        return self
 
 
 class ProcessDefinition(BaseModel):
@@ -165,8 +192,10 @@ class ProcessDefinition(BaseModel):
             if node.type in {"agent", "sop"}:
                 if node.executor is None:
                     raise ValueError(f"{node.node_id} 需要配置 executor")
-                if node.executor.mode == "agent_auto" and not node.executor.agent_id:
+                if node.executor.mode == "agent_auto" and node.executor.selection_mode == "fixed" and not node.executor.agent_id:
                     raise ValueError(f"{node.node_id} 数字员工执行需要 agent_id")
+                if node.executor.mode == "sop_session" and node.executor.selection_mode == "auto":
+                    raise ValueError(f"{node.node_id} SOP 执行不支持自动选人")
                 if node.executor.mode == "sop_session" and not node.executor.sop_skill_id:
                     raise ValueError(f"{node.node_id} SOP 执行需要 sop_skill_id")
             if node.type in {"human", "approval"}:

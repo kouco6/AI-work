@@ -181,6 +181,21 @@ class BPEvent(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utc_now)
 
 
+class BPTaskRun(SQLModel, table=True):
+    """数字员工长任务运行检查点：记录分片进度与状态，中断后可恢复。"""
+
+    __tablename__ = "itc_bp_task_runs"
+
+    id: str = Field(default_factory=lambda: new_id("bprun"), primary_key=True)
+    tenant_id: str = Field(index=True, max_length=64)
+    instance_id: str = Field(index=True, max_length=64)
+    task_id: str = Field(index=True, max_length=64)
+    status: str = Field(default="running", max_length=24)
+    state_json: dict[str, Any] = Field(default_factory=dict, sa_column=_json_col())
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
 class BPTrigger(SQLModel, table=True):
     __tablename__ = "itc_bp_triggers"
 

@@ -30,11 +30,24 @@ const MENU_ITEM_CLASS =
 const MENU_ITEM_DANGER_CLASS =
   'cursor-pointer gap-[4px] rounded-[10px] px-[12px] py-[6px] text-[12px] text-[#d20b0b] focus:bg-[#fce7e7] focus:text-[#d20b0b] focus:[&_svg]:text-[#d20b0b]!';
 
+export type EmployeeRuntimeStatus = {
+  status?: 'idle' | 'busy';
+  busy?: boolean;
+  sources?: string[];
+  running_task_count?: number;
+  waiting_input_count?: number;
+  current_title?: string;
+  current_task_status?: string | null;
+  started_at?: string | null;
+  waiting_input_titles?: string[];
+};
+
 export type EmployeeCardProps = {
   employee: AgentProfileRead;
   canManage: boolean;
   selected?: boolean;
   busy?: boolean;
+  runtimeStatus?: EmployeeRuntimeStatus;
   /** Show the top-right "更多" actions menu. Hidden on the 对话端 gallery. */
   showMenu?: boolean;
   onOpen: () => void;
@@ -52,6 +65,7 @@ export default function EmployeeCard({
   canManage,
   selected = false,
   busy = false,
+  runtimeStatus,
   showMenu = true,
   onOpen,
   onStatus,
@@ -68,6 +82,15 @@ export default function EmployeeCard({
   const kbCount = agentResourceCount(employee, 'knowledge_base');
   const galleryPublished = isGalleryEmployee(employee);
   const online = employee.status === 'active';
+  const runtimeBusy = Boolean(runtimeStatus?.busy || runtimeStatus?.status === 'busy');
+  const waitingCount = Number(runtimeStatus?.waiting_input_count || 0);
+  const waitingTitles = (runtimeStatus?.waiting_input_titles || []).filter(Boolean).join('、');
+  const showRuntimeStatus = Boolean(runtimeStatus) && online && !employee.is_overall;
+  const runtimeTitle = runtimeBusy
+    ? (runtimeStatus?.current_title ? `忙碌中：${runtimeStatus.current_title}` : '忙碌中')
+    : waitingCount > 0
+      ? `空闲 · 有 ${waitingCount} 个任务等待输入${waitingTitles ? `：${waitingTitles}` : ''}`
+      : '空闲';
 
   // Show raw API values on the card (bypass the SD1 term relabeling in staffdeckDisplayText).
   const rawRoleName = (employee.metadata?.role_name as string | undefined) || profile.roleName;
@@ -139,11 +162,29 @@ export default function EmployeeCard({
           <span className="truncate text-[10px] text-[#757F9C]">
             {rawRoleName === '待补充岗位' ? rawRoleName : <span data-i18n-ignore>{rawRoleName}</span>}
           </span>
-          <div className="leading-none">
-            <span className="inline-flex items-center gap-[2px] py-[2px] px-[4px] text-[8px] font-semibold text-[#757F9C] rounded-[90px] bg-white">
+          <div className="flex flex-wrap items-center gap-[4px] leading-none">
+            <span className="inline-flex items-center gap-[2px] rounded-[90px] bg-white px-[4px] py-[2px] text-[8px] font-semibold text-[#757F9C]">
               <i className={cn('size-[6px] shrink-0 rounded-full', online ? 'bg-[#22c55e]' : 'bg-[#9ca3af]')} aria-hidden="true" />
               {online ? '在线' : '下线'}
             </span>
+            {showRuntimeStatus && (
+              <span
+                title={runtimeTitle}
+                className={cn(
+                  'inline-flex items-center gap-[2px] rounded-[90px] px-[4px] py-[2px] text-[8px] font-semibold',
+                  runtimeBusy ? 'bg-[#fff3e0] text-[#a25a00]' : 'bg-[#e8f7ee] text-[#1f8a4c]',
+                )}
+              >
+                <i
+                  className={cn(
+                    'size-[6px] shrink-0 rounded-full',
+                    runtimeBusy ? 'animate-pulse bg-[#f59e0b]' : 'bg-[#22c55e]',
+                  )}
+                  aria-hidden="true"
+                />
+                {runtimeBusy ? '忙碌' : '空闲'}
+              </span>
+            )}
           </div>
         </div>
 
@@ -268,6 +309,16 @@ export default function EmployeeCard({
       <p className="line-clamp-2 mt-[8px] h-[36px] shrink-0 text-[12px] leading-[18px] text-[#757F9C]">
         {employee.description ? <span data-i18n-ignore>{displayDescription}</span> : displayDescription}
       </p>
+
+      {/* Waiting-input hint: idle but has tasks waiting for human input */}
+      {online && !employee.is_overall && waitingCount > 0 && (
+        <div
+          title={waitingTitles || undefined}
+          className="mt-[6px] truncate rounded-[8px] bg-[#fff7ed] px-[7px] py-[2px] text-[9px] leading-[13px] text-[#b45309]"
+        >
+          {`有 ${waitingCount} 个任务等待输入`}
+        </div>
+      )}
 
       {/* Work style tags */}
       <div className="flex flex-wrap my-[8px] items-center gap-[10px]">

@@ -59,6 +59,7 @@ from app.db.models import (
     ChannelBindingAgent,
     ChatSession,
     GeneralSkill,
+    HarnessTurnRecord,
     HumanHandoffRequest,
     KnowledgeBase,
     KnowledgeBucket,
@@ -216,6 +217,133 @@ def create_agent(
     db.commit()
     db.refresh(row)
     return agent_read(row, _bindings_by_agent(db, request.tenant_id).get(row.id, []))
+
+
+@enterprise_router.get("/runtime-status")
+def get_agents_runtime_status(
+    tenant_id: str = Query(...),
+    db: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """数字员工实时空闲/忙碌状态：执行中的流程任务或生成中的对话算忙碌。"""
+    ensure_tenant(db, tenant_id)
+    _ensure_request_tenant(tenant_id, current_user)
+    from app.core.harness_recovery import ACTIVE_TURN_STATUSES
+    from itc_platform.process.models import BPInstance, BPTask
+
+    runtime: dict[str, dict] = {}
+
+    def _entry(agent_id: str) -> dict:
+        return runtime.setdefault(
+            agent_id,
+            {
+                "agent_id": agent_id,
+                "status": "idle",
+                "busy": False,
+                "sources": [],
+                "running_task_count": 0,
+                "waiting_input_count": 0,
+                "current_title": "",
+                "current_task_id": None,
+                "current_instance_id": None,
+                "current_task_status": None,
+                "started_at": None,
+                "waiting_input_titles": [],
+            },
+        )
+
+    running_tasks = list(
+        db.exec(
+            select(BPTask).where(
+                BPTask.tenant_id == tenant_id,
+                BPTask.execution_mode == "agent",
+                BPTask.agent_id.is_not(None),
+                BPTask.status.in_(["running", "claimed"]),
+            )
+        ).all()
+    )
+    waiting_tasks = list(
+        db.exec(
+            select(BPTask).where(
+                BPTask.tenant_id == tenant_id,
+                BPTask.execution_mode == "agent",
+                BPTask.agent_id.is_not(None),
+                BPTask.status == "waiting_input",
+            )
+        ).all()
+    )
+    instance_ids = {task.instance_id for task in [*running_tasks, *waiting_tasks] if task.instance_id}
+    instance_titles: dict[str, str] = {}
+    if instance_ids:
+        rows = db.exec(
+            select(BPInstance).where(
+                BPInstance.tenant_id == tenant_id,
+                BPInstance.id.in_(list(instance_ids)),
+            )
+        ).all()
+        instance_titles = {row.id: row.title for row in rows}
+
+    def _task_title(task: BPTask) -> str:
+        instance_title = instance_titles.get(task.instance_id) or "业务流程"
+        return f"{instance_title} · {task.node_name}"
+
+    for task in sorted(running_tasks, key=lambda row: row.started_at or row.created_at):
+        if not task.agent_id:
+            continue
+        item = _entry(task.agent_id)
+        item["running_task_count"] += 1
+        if "task" not in item["sources"]:
+            item["sources"].append("task")
+        if not item["current_task_id"]:
+            item["current_task_id"] = task.id
+            item["current_instance_id"] = task.instance_id
+            item["current_task_status"] = task.status
+            item["started_at"] = task.started_at.isoformat() if task.started_at else None
+            item["current_title"] = _task_title(task)
+
+    for task in waiting_tasks:
+        if not task.agent_id:
+            continue
+        item = _entry(task.agent_id)
+        item["waiting_input_count"] += 1
+        title = _task_title(task)
+        if title not in item["waiting_input_titles"] and len(item["waiting_input_titles"]) < 3:
+            item["waiting_input_titles"].append(title)
+
+    active_turns = db.exec(
+        select(HarnessTurnRecord).where(
+            HarnessTurnRecord.tenant_id == tenant_id,
+            HarnessTurnRecord.status.in_(sorted(ACTIVE_TURN_STATUSES)),
+        )
+    ).all()
+    active_session_ids = {turn.session_id for turn in active_turns if turn.session_id}
+    if active_session_ids:
+        sessions = db.exec(
+            select(ChatSession).where(
+                ChatSession.tenant_id == tenant_id,
+                ChatSession.id.in_(list(active_session_ids)),
+                ChatSession.agent_id.is_not(None),
+            )
+        ).all()
+        for session in sessions:
+            if not session.agent_id:
+                continue
+            item = _entry(session.agent_id)
+            if "chat" not in item["sources"]:
+                item["sources"].append("chat")
+            if not item["current_title"]:
+                item["current_title"] = "对话生成中"
+                item["current_task_status"] = "chat"
+
+    for item in runtime.values():
+        busy = bool(item["sources"])
+        item["busy"] = busy
+        item["status"] = "busy" if busy else "idle"
+    return {
+        "tenant_id": tenant_id,
+        "generated_at": utc_now().isoformat(),
+        "agents": runtime,
+    }
 
 
 @enterprise_router.get("/{agent_id}", response_model=AgentProfileRead)

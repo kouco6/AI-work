@@ -81,6 +81,10 @@ class TerminateBody(BaseModel):
     reason: str = ""
 
 
+class TriggerEnabledBody(BaseModel):
+    enabled: bool
+
+
 def _require_admin(user: User) -> None:
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="仅管理员可执行该操作")
@@ -936,6 +940,23 @@ def process_stats(
 # ── 触发（定时手动触发 / webhook / 平台事件） ─────────────────
 
 
+def _trigger_dict(row: BPTrigger) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "definition_id": row.definition_id,
+        "version_id": row.version_id,
+        "type": row.type,
+        "name": row.name,
+        "config": row.config_json or {},
+        "enabled": row.enabled,
+        "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
+        "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
+        "last_status": row.last_status,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
 @router.get("/triggers")
 def list_triggers(
     tenant_id: str = Query(...),
@@ -946,22 +967,29 @@ def list_triggers(
     query = select(BPTrigger).where(BPTrigger.tenant_id == tenant_id)
     if definition_id:
         query = query.where(BPTrigger.definition_id == definition_id)
-    rows = db.exec(query).all()
-    return [
-        {
-            "id": row.id,
-            "definition_id": row.definition_id,
-            "version_id": row.version_id,
-            "type": row.type,
-            "name": row.name,
-            "config": row.config_json or {},
-            "enabled": row.enabled,
-            "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
-            "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
-            "last_status": row.last_status,
-        }
-        for row in rows
-    ]
+    rows = db.exec(query.order_by(BPTrigger.created_at.asc())).all()
+    return [_trigger_dict(row) for row in rows]
+
+
+@router.patch("/triggers/{trigger_id}")
+def update_trigger_enabled(
+    trigger_id: str,
+    body: TriggerEnabledBody,
+    tenant_id: str = Query(...),
+    current_user: User = Depends(require_current_tenant),
+    db: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _require_admin(current_user)
+    trigger = db.get(BPTrigger, trigger_id)
+    if trigger is None or trigger.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="触发器不存在")
+    try:
+        updated = svc.set_trigger_enabled(
+            db, tenant_id=tenant_id, trigger_id=trigger_id, enabled=body.enabled
+        )
+    except ProcessError as exc:
+        raise _handle_process_error(exc) from exc
+    return _trigger_dict(updated)
 
 
 @router.post("/triggers/{trigger_id}/run")
@@ -971,19 +999,16 @@ def run_trigger(
     current_user: User = Depends(require_current_tenant),
     db: Session = Depends(get_session),
 ) -> dict[str, Any]:
+    _require_admin(current_user)
     trigger = db.get(BPTrigger, trigger_id)
     if trigger is None or trigger.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="触发器不存在")
-    config = trigger.config_json or {}
     try:
-        instance = svc.start_instance(
+        instance = svc.run_trigger_now(
             db,
             tenant_id=tenant_id,
+            trigger_id=trigger_id,
             user_id=current_user.id,
-            definition_id=trigger.definition_id,
-            version_id=trigger.version_id,
-            title=config.get("title") or None,
-            form=config.get("form") or {},
         )
     except ProcessError as exc:
         raise _handle_process_error(exc) from exc

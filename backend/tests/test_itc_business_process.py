@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import zipfile
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -33,6 +33,7 @@ from itc_platform.process.models import (
     BPTrigger,
 )
 from itc_platform.process.packaging import package_instance
+from itc_platform.process.schedule import compute_next_run, expand_title_template
 from itc_platform.process.schema import ProcessDefinition
 from itc_platform.process.templates import BUILTIN_TEMPLATES
 
@@ -404,6 +405,177 @@ def test_schedule_trigger_starts_instance(db) -> None:
     ).all()
     assert len(instances) == 1
     assert instances[0].current_node_ids == ["s1"]
+
+
+def test_compute_next_run_visual_modes() -> None:
+    base = {"timezone_offset_minutes": 480}
+    # UTC 00:00 = 本地 08:00，当天 09:00 对应 UTC 01:00
+    assert compute_next_run(
+        {"schedule_mode": "daily", "time_of_day": "09:00", **base},
+        now=datetime(2026, 12, 18, 0, 0),
+    ) == datetime(2026, 12, 18, 1, 0)
+    # 本地 10:10，每 30 分钟且 09:00 开始：下一次 10:30（UTC 02:30）
+    assert compute_next_run(
+        {
+            "schedule_mode": "minutes",
+            "minute_interval": 30,
+            "start_at": "2026-12-18T09:00",
+            **base,
+        },
+        now=datetime(2026, 12, 18, 2, 10),
+    ) == datetime(2026, 12, 18, 2, 30)
+    # 2026-12-18 为周五，每周一 09:00 -> 12-21 01:00 UTC
+    assert compute_next_run(
+        {"schedule_mode": "weekly", "weekdays": [1], "time_of_day": "09:00", **base},
+        now=datetime(2026, 12, 18, 2, 0),
+    ) == datetime(2026, 12, 21, 1, 0)
+    # 每月 31 号：2 月没有 31 号，跳到 3 月 31 日
+    assert compute_next_run(
+        {"schedule_mode": "monthly", "day_of_month": 31, "time_of_day": "09:00", **base},
+        now=datetime(2026, 1, 31, 2, 0),
+    ) == datetime(2026, 3, 31, 1, 0)
+    # 仅一次：未来返回 UTC，过期返回 None
+    once = {"schedule_mode": "once", "run_at": "2026-12-19T09:00", **base}
+    assert compute_next_run(once, now=datetime(2026, 12, 18, 0, 0)) == datetime(2026, 12, 19, 1, 0)
+    assert compute_next_run(once, now=datetime(2026, 12, 19, 2, 0)) is None
+    assert expand_title_template(
+        "每日巡检-{date} {time}", now=datetime(2026, 12, 18, 1, 30), config=base
+    ) == "每日巡检-2026-12-18 09:30"
+
+
+def test_schedule_trigger_title_form_and_runtime_ops(db) -> None:
+    session, admin, m1, _ = db
+    definition = {
+        "process_id": "schedule_runtime",
+        "name": "定时巡检",
+        "start_form": [
+            {"key": "scope", "label": "巡检范围", "type": "text", "required": True}
+        ],
+        "triggers": [
+            {
+                "type": "schedule",
+                "name": "每日巡检",
+                "config": {
+                    "schedule_mode": "daily",
+                    "time_of_day": "09:00",
+                    "timezone_offset_minutes": 480,
+                    "title": "每日巡检-{date}",
+                    "form": {"scope": "华东"},
+                },
+            }
+        ],
+        "nodes": [
+            _node("s1", "巡检"),
+            {"node_id": "end", "type": "end", "name": "结束"},
+        ],
+        "edges": [{"source": "s1", "target": "end"}],
+    }
+    row, version = _publish(session, admin, definition)
+    trigger = session.exec(
+        select(BPTrigger).where(BPTrigger.version_id == version.id)
+    ).one()
+    assert trigger.next_run_at is not None
+    assert trigger.enabled is True
+
+    fixed_now = datetime(2026, 12, 18, 1, 0)
+    trigger.next_run_at = datetime(2026, 12, 18, 0, 59)
+    session.add(trigger)
+    session.commit()
+    assert svc.process_due_triggers(session, now=fixed_now) == 1
+    session.refresh(trigger)
+    instance = session.exec(
+        select(BPInstance).where(BPInstance.definition_id == row.id)
+    ).one()
+    assert instance.title == "每日巡检-2026-12-18"
+    assert instance.variables_json["form"]["scope"] == "华东"
+    assert trigger.last_status == "started"
+    assert trigger.last_run_at == fixed_now
+    assert trigger.next_run_at == datetime(2026, 12, 19, 1, 0)
+
+    disabled = svc.set_trigger_enabled(
+        session, tenant_id="t1", trigger_id=trigger.id, enabled=False, now=fixed_now
+    )
+    assert disabled.enabled is False
+    assert disabled.next_run_at is None
+    enabled = svc.set_trigger_enabled(
+        session, tenant_id="t1", trigger_id=trigger.id, enabled=True, now=fixed_now
+    )
+    assert enabled.enabled is True
+    assert enabled.next_run_at == datetime(2026, 12, 19, 1, 0)
+
+    manual = svc.run_trigger_now(
+        session, tenant_id="t1", trigger_id=trigger.id, user_id=admin.id, now=fixed_now
+    )
+    assert manual.title == "每日巡检-2026-12-18"
+    session.refresh(trigger)
+    assert trigger.last_status == "started"
+    assert trigger.last_run_at == fixed_now
+
+
+def test_schedule_publish_requires_required_defaults(db) -> None:
+    session, admin, _, _ = db
+    definition = {
+        "process_id": "schedule_missing_default",
+        "name": "缺少默认值",
+        "start_form": [
+            {"key": "scope", "label": "巡检范围", "type": "text", "required": True}
+        ],
+        "triggers": [
+            {
+                "type": "schedule",
+                "name": "每日巡检",
+                "config": {
+                    "schedule_mode": "daily",
+                    "time_of_day": "09:00",
+                    "timezone_offset_minutes": 480,
+                },
+            }
+        ],
+        "nodes": [
+            _node("s1", "巡检"),
+            {"node_id": "end", "type": "end", "name": "结束"},
+        ],
+        "edges": [{"source": "s1", "target": "end"}],
+    }
+    with pytest.raises(svc.ProcessError, match="缺少发起表单必填项默认值"):
+        _publish(session, admin, definition)
+
+
+def test_once_trigger_disables_after_run(db) -> None:
+    session, admin, _, _ = db
+    run_at_utc = svc._now() + timedelta(minutes=1)
+    local = run_at_utc + timedelta(minutes=480)
+    definition = {
+        "process_id": "once_trigger",
+        "name": "仅一次",
+        "triggers": [
+            {
+                "type": "schedule",
+                "name": "一次性启动",
+                "config": {
+                    "schedule_mode": "once",
+                    "run_at": local.strftime("%Y-%m-%dT%H:%M"),
+                    "timezone_offset_minutes": 480,
+                },
+            }
+        ],
+        "nodes": [
+            _node("s1", "处理"),
+            {"node_id": "end", "type": "end", "name": "结束"},
+        ],
+        "edges": [{"source": "s1", "target": "end"}],
+    }
+    _, version = _publish(session, admin, definition)
+    trigger = session.exec(
+        select(BPTrigger).where(BPTrigger.version_id == version.id)
+    ).one()
+    # 用一次晚于计划时间的 now 触发
+    fire_now = trigger.next_run_at + timedelta(seconds=5)
+    assert svc.process_due_triggers(session, now=fire_now) == 1
+    session.refresh(trigger)
+    assert trigger.enabled is False
+    assert trigger.next_run_at is None
+    assert trigger.last_status == "started"
 
 
 def test_ai_config_business_process_draft() -> None:
@@ -807,3 +979,32 @@ def test_package_instance_requires_completed_instance(db) -> None:
     )
     with pytest.raises(ValueError):
         package_instance(session, instance)
+
+
+def test_process_definition_accepts_node_position() -> None:
+    definition = {
+        "process_id": "canvas_positions",
+        "name": "画布坐标流程",
+        "nodes": [
+            {
+                "node_id": "s1",
+                "type": "human",
+                "name": "步骤",
+                "assignee": {"type": "role", "ref": "member"},
+                "position": {"x": 320, "y": 140},
+            },
+            {"node_id": "end", "type": "end", "name": "结束", "position": {"x": 0, "y": 0}},
+        ],
+        "edges": [{"source": "s1", "target": "end"}],
+    }
+    parsed = svc.validate_definition_payload(definition)
+    assert parsed.nodes[0].position is not None
+    assert (parsed.nodes[0].position.x, parsed.nodes[0].position.y) == (320, 140)
+    dumped = parsed.model_dump(mode="json")
+    assert dumped["nodes"][0]["position"] == {"x": 320.0, "y": 140.0}
+    assert parsed.nodes[1].position is not None
+    assert (parsed.nodes[1].position.x, parsed.nodes[1].position.y) == (0, 0)
+
+    definition["nodes"][0]["position"] = {"x": -10, "y": 0}
+    with pytest.raises(ValueError):
+        svc.validate_definition_payload(definition)

@@ -12,7 +12,7 @@ import { isGalleryEmployee, type EnterpriseAuthUser } from '../auth';
 import AppHeader from '../components/AppHeader';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import EmployeeAvatarEditor from '../components/EmployeeAvatarEditor';
-import EmployeeCard from '../components/EmployeeCard';
+import EmployeeCard, { type EmployeeRuntimeStatus } from '../components/EmployeeCard';
 import EmployeeProfileEditor from '../components/EmployeeProfileEditor';
 import TeamCard, { teamLeader } from '../components/TeamCard';
 import {
@@ -51,6 +51,7 @@ export default function EmployeeGalleryPage({
   const [startingTeamId, setStartingTeamId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [scope, setScope] = useState<GalleryScope>('all');
+  const [runtimeStatuses, setRuntimeStatuses] = useState<Record<string, EmployeeRuntimeStatus>>({});
   const loadGeneration = useRef(0);
   const navigate = useNavigate();
 
@@ -93,6 +94,29 @@ export default function EmployeeGalleryPage({
 
   useEffect(() => {
     void loadTeams();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function tick() {
+      if (document.hidden) return;
+      try {
+        const result = await api.get<{ agents?: Record<string, EmployeeRuntimeStatus> }>(
+          `/api/enterprise/agents/runtime-status?tenant_id=${TENANT_ID}`,
+        );
+        if (!cancelled) setRuntimeStatuses(result?.agents || {});
+      } catch {
+        // 保留上一次状态，等待下一轮轮询或手动刷新
+      }
+    }
+    void tick();
+    const timer = window.setInterval(() => {
+      void tick();
+    }, 6000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, []);
 
   // Keep these tabs aligned with the rest of the app:
@@ -252,6 +276,14 @@ export default function EmployeeGalleryPage({
   }
 
   const hasSearchTerm = Boolean(searchTerm.trim());
+  const visibleEmployees = filteredEmployees.filter((item) => !item.is_overall);
+  const onlineVisibleEmployees = visibleEmployees.filter((item) => item.status === 'active');
+  const busyCount = onlineVisibleEmployees.filter((item) => runtimeStatuses[item.id]?.busy).length;
+  const idleCount = onlineVisibleEmployees.length - busyCount;
+  const waitingInputCount = onlineVisibleEmployees.filter(
+    (item) => Number(runtimeStatuses[item.id]?.waiting_input_count || 0) > 0,
+  ).length;
+  const offlineCount = visibleEmployees.length - onlineVisibleEmployees.length;
   const emptyText = hasSearchTerm ? '没有匹配的数字员工' : '暂无数字员工';
   const emptyDescription = hasSearchTerm
     ? '换个关键词，或切换员工分类再试试'
@@ -293,6 +325,36 @@ export default function EmployeeGalleryPage({
         tabClassName="max-[560px]:min-h-[54px] max-[560px]:w-auto max-[560px]:flex-1 max-[560px]:px-[6px] max-[560px]:text-[12px] max-[560px]:leading-[16px]"
       />
 
+      {scope !== 'teams' && (
+        <div
+          className="mb-[12px] flex flex-wrap items-center gap-[8px] text-[11px]"
+          aria-live="polite"
+          aria-label="数字员工状态统计"
+        >
+          <span className="rounded-full bg-white px-[10px] py-[4px] text-[#464c5e] shadow-[0_0_6px_rgba(0,0,0,0.05)]">
+            {`当前共 ${visibleEmployees.length} 位`}
+          </span>
+          <span className="inline-flex items-center gap-[4px] rounded-full bg-[#e8f7ee] px-[10px] py-[4px] font-medium text-[#1f8a4c]">
+            <i className="size-[6px] rounded-full bg-[#22c55e]" aria-hidden="true" />
+            {`空闲 ${idleCount}`}
+          </span>
+          <span className="inline-flex items-center gap-[4px] rounded-full bg-[#fff3e0] px-[10px] py-[4px] font-medium text-[#a25a00]">
+            <i className="size-[6px] rounded-full bg-[#f59e0b]" aria-hidden="true" />
+            {`忙碌 ${busyCount}`}
+          </span>
+          {waitingInputCount > 0 && (
+            <span className="inline-flex items-center gap-[4px] rounded-full bg-[#fff7ed] px-[10px] py-[4px] text-[#b45309]">
+              {`有任务等待输入 ${waitingInputCount}`}
+            </span>
+          )}
+          {offlineCount > 0 && (
+            <span className="rounded-full bg-[#f2f3f7] px-[10px] py-[4px] text-[#757f9c]">
+              {`下线 ${offlineCount}`}
+            </span>
+          )}
+        </div>
+      )}
+
       {scope === 'teams' ? (
         <section aria-label="团队">
           <div className="grid grid-cols-1 content-start gap-[32px] sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 max-[900px]:gap-[18px]">
@@ -317,6 +379,9 @@ export default function EmployeeGalleryPage({
               key={employee.id}
               employee={employee}
               busy={startingAgentId === employee.id}
+              runtimeStatus={employee.status === 'active'
+                ? (runtimeStatuses[employee.id] || { status: 'idle', busy: false })
+                : undefined}
               canManage={canManageEmployeeAgent(employee, currentUser)}
               showMenu={false}
               onOpen={() => void startEmployeeChat(employee)}
