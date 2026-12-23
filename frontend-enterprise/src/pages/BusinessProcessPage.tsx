@@ -385,6 +385,13 @@ const EVENT_LABELS: Record<string, string> = {
   agent_aggregation_finished: '子任务成果汇总完成',
 };
 
+const HIDDEN_AGENT_EVENT_TYPES = new Set([
+  'agent_context_prepared',
+  'agent_llm_call_started',
+  'agent_llm_call_finished',
+  'agent_artifact_chunk',
+]);
+
 function pad2(value: number): string {
   return String(value).padStart(2, '0');
 }
@@ -732,6 +739,10 @@ function AgentExecutionTimeline({
     ? progressEvents[progressEvents.length - 1].payload || {}
     : {};
   const liveStatus = text(latestPayload.status) || (task.status === 'waiting_input' ? 'waiting_input' : 'running');
+  const coreEvents = progressEvents.filter((event) => !HIDDEN_AGENT_EVENT_TYPES.has(event.event_type));
+  const hasHiddenEvents = coreEvents.length > 0 && coreEvents.length < progressEvents.length;
+  const [showAllEvents, setShowAllEvents] = useState(false);
+  const displayEvents = showAllEvents || !hasHiddenEvents ? progressEvents : coreEvents;
   const statusText = task.status === 'completed'
     ? '已完成'
     : task.status === 'waiting_input'
@@ -760,7 +771,18 @@ function AgentExecutionTimeline({
             实时刷新中
           </span>
         )}
-        <span className="ml-auto text-[10px] text-[#9aa0ab]">{`${progressEvents.length} 个关键节点`}</span>
+        <span className="ml-auto text-[10px] text-[#9aa0ab]">
+          {showAllEvents ? `${progressEvents.length} 个节点` : `${displayEvents.length} 个核心节点`}
+        </span>
+        {hasHiddenEvents && (
+          <button
+            type="button"
+            onClick={() => setShowAllEvents((value) => !value)}
+            className="text-[10px] text-[#2f5fd0] hover:underline"
+          >
+            {showAllEvents ? '收起细节' : `查看全部 ${progressEvents.length} 个`}
+          </button>
+        )}
       </div>
       {task.status === 'waiting_input' && error && (
         <div className="mt-[6px] break-words rounded-[8px] border border-[#f5d0d0] bg-[#fce7e7] px-[8px] py-[5px] text-[10px] leading-[15px] text-[#b42318]">
@@ -779,7 +801,7 @@ function AgentExecutionTimeline({
         </div>
       ) : (
         <div className="mt-[8px] flex flex-col gap-[7px]">
-          {progressEvents.map((event, index) => {
+          {displayEvents.map((event, index) => {
             const payload = event.payload || {};
             const status = text(payload.status) || 'completed';
             const dotCls = status === 'failed'
@@ -789,7 +811,7 @@ function AgentExecutionTimeline({
                 : status === 'waiting_input' || status === 'retrying'
                   ? 'bg-[#d97706]'
                   : 'bg-[#1f8a4c]';
-            const isLast = index === progressEvents.length - 1;
+            const isLast = index === displayEvents.length - 1;
             const label = text(payload.label) || EVENT_LABELS[event.event_type] || event.event_type;
             const detail = text(payload.detail);
             return (
