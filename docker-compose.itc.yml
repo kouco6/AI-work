@@ -50,6 +50,11 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+      # 嵌套 bwrap/SRT 需要放开 Docker 外层 seccomp、AppArmor 与 masked systempaths；
+      # 保留非 root 运行与 no-new-privileges，沙盒内由 SRT/bwrap 实施文件系统与网络隔离。
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
 
 volumes:
   staffdeck-pg:
